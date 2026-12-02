@@ -31,17 +31,33 @@ function crc32(bytes: Uint8Array): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-// Little-endian TIFF with one IFD0 entry: GPSInfo (0x8825) or Orientation (0x0112).
+// The GPSLatitude value 35/1 40/1 3030/100 as it is stored, outside the GPS IFD
+export const gpsLatitudeBytes = new Uint8Array([
+  ...u32le(35), ...u32le(1), ...u32le(40), ...u32le(1), ...u32le(3030), ...u32le(100),
+]);
+
+// Little-endian TIFF: IFD0 has Orientation and, with GPS, a GPSInfo entry pointing to a GPS IFD
+// with GPSLatitudeRef (inline) and GPSLatitude (three rationals stored after the IFD).
 export function tiff(withGps: boolean): Uint8Array {
-  const entry = withGps
-    ? [0x25, 0x88, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0]
-    : [0x12, 0x01, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0];
-  return concat("II", [42, 0], u32le(8), [1, 0], entry, u32le(0), [0, 0, 0, 0, 0, 0]);
+  const orientation = [0x12, 0x01, 3, 0, ...u32le(1), 1, 0, 0, 0];
+  if (!withGps) return concat("II", [42, 0], u32le(8), [1, 0], orientation, u32le(0));
+  const gpsIfd = 8 + 2 + 2 * 12 + 4;
+  const values = gpsIfd + 2 + 2 * 12 + 4;
+  return concat(
+    "II", [42, 0], u32le(8),
+    [2, 0], orientation, [0x25, 0x88, 4, 0, ...u32le(1), ...u32le(gpsIfd)], u32le(0),
+    [2, 0],
+    [0x01, 0x00, 2, 0, ...u32le(2), 0x4e, 0, 0, 0],
+    [0x02, 0x00, 5, 0, ...u32le(3), ...u32le(values)],
+    u32le(0),
+    gpsLatitudeBytes,
+  );
 }
 
-export function xmp(withGps: boolean): string {
+export function xmp(withGps: boolean, inner = ""): string {
   const gps = withGps ? ' exif:GPSLatitude="35,40.5N" exif:GPSLongitude="139,45.5E"' : "";
-  return `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:PixelXDimension="1"${gps}/></rdf:RDF></x:xmpmeta>`;
+  const element = withGps ? "<exif:GPSAltitude>12/1</exif:GPSAltitude>" : "";
+  return `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:PixelXDimension="1"${gps}>${element}${inner}</rdf:Description></rdf:RDF></x:xmpmeta>`;
 }
 
 const png1x1 = Uint8Array.from(
@@ -84,8 +100,8 @@ export function jpeg(...app1: Uint8Array[]): Uint8Array {
 }
 
 export const jpegExif = (withGps: boolean) => jpeg(concat("Exif\0\0", tiff(withGps)));
-export const jpegXmp = (withGps: boolean) =>
-  jpeg(concat("http://ns.adobe.com/xap/1.0/\0", xmp(withGps)));
+export const jpegXmp = (withGps: boolean, inner = "") =>
+  jpeg(concat("http://ns.adobe.com/xap/1.0/\0", xmp(withGps, inner)));
 
 export function webpExif(withGps: boolean): Uint8Array {
   const chunk = (type: string, data: Uint8Array) =>
@@ -97,7 +113,13 @@ export function webpExif(withGps: boolean): Uint8Array {
 export function gif(xmpText?: string): Uint8Array {
   const header = concat("GIF89a", [1, 0, 1, 0, 0, 0, 0]);
   const ext = xmpText
-    ? concat([0x21, 0xff, 0x0b], "XMP DataXMP", enc.encode(xmpText), [0x01, 0x00])
+    ? concat(
+        [0x21, 0xff, 0x0b],
+        "XMP DataXMP",
+        enc.encode(xmpText),
+        // The magic trailer: 0x01, 0xFF down to 0x00, then the block terminator
+        [0x01, ...Array.from({ length: 256 }, (_, i) => 255 - i), 0x00],
+      )
     : new Uint8Array();
   return concat(header, ext, [0x3b]);
 }
@@ -157,4 +179,23 @@ export function jpegExtendedXmpGap(): Uint8Array {
   const part = (from: number, s: string) =>
     concat("http://ns.adobe.com/xmp/extension/\0", guid, u32be(20), u32be(from), s);
   return jpeg(part(0, "<x:xmp"), part(10, "meta/>"));
+}
+
+export function includes(haystack: Uint8Array, needle: Uint8Array | number[] | string): boolean {
+  const n = typeof needle === "string" ? enc.encode(needle) : Uint8Array.from(needle);
+  outer: for (let i = 0; i + n.length <= haystack.length; i++) {
+    for (let k = 0; k < n.length; k++) if (haystack[i + k] !== n[k]) continue outer;
+    return true;
+  }
+  return false;
+}
+
+export function pngCrcsAreValid(bytes: Uint8Array): boolean {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let o = 8; o < bytes.length; ) {
+    const length = view.getUint32(o);
+    if (crc32(bytes.subarray(o + 4, o + 8 + length)) !== view.getUint32(o + 8 + length)) return false;
+    o += 12 + length;
+  }
+  return true;
 }

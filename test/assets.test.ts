@@ -1,9 +1,14 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { maxUploadBytes } from "../src/worker/assets";
+import { detectFormat } from "../src/worker/formats";
 import {
   avif,
   gif,
+  gpsLatitudeBytes,
+  includes,
+  pngCrcsAreValid,
+  tiff,
   jpegExif,
   jpegXmp,
   png,
@@ -99,15 +104,38 @@ describe("POST /api/assets", () => {
   it.each([
     ["JPEG Exif", jpegExif(true)],
     ["JPEG XMP", jpegXmp(true)],
+    ["PNG Exif", png(["eXIf", tiff(true)])],
     ["PNG XMP", pngXmp(true)],
     ["WebP Exif", webpExif(true)],
     ["GIF XMP", gif(xmp(true))],
     ["XMP without a prefix", jpegXmpBytes(new TextEncoder().encode(xmpDefaultNamespace))],
-    ["UTF-16 XMP", jpegXmpBytes(utf16le(xmp(true)))],
     ["JPEG extended XMP split inside a name", jpegExtendedXmpSplit()],
-    ["JPEG extended XMP with another GUID's chunk in between", jpegExtendedXmpForeignChunk()],
-  ])("refuses an image with location data in %s", async (_, bytes) => {
-    expect((await upload(bytes)).status).toBe(422);
+  ])("removes location data in %s and stores the rest", async (_, bytes) => {
+    const res = await upload(bytes);
+    expect(res.status).toBe(201);
+    const body = await res.json<Uploaded>();
+    const key = new URL(body.url).pathname.slice(1);
+    const stored = new Uint8Array(await (await env.BUCKET.get(key))!.arrayBuffer());
+    expect(stored.length).toBe(bytes.length);
+    expect(includes(stored, gpsLatitudeBytes)).toBe(false);
+    expect(includes(stored, [0x25, 0x88, 4, 0])).toBe(false);
+    expect(includes(stored, "GPSLatitude")).toBe(false);
+    expect(includes(stored, "35,40.5N")).toBe(false);
+    if (includes(bytes, [0x12, 0x01, 3, 0])) expect(includes(stored, [0x12, 0x01, 3, 0])).toBe(true);
+    if (detectFormat(stored)?.format === "png") expect(pngCrcsAreValid(stored)).toBe(true);
+    // The same upload again is the same asset: the hash is of the stored bytes.
+    const again = await upload(bytes);
+    expect(again.status).toBe(200);
+    expect((await again.json<Uploaded>()).id).toBe(body.id);
+  });
+
+  it("keeps base64 data in XMP that happens to read like a GPS name", async () => {
+    const data = "AAAAGPSLatitudeAAAA";
+    const res = await upload(jpegXmp(false, `<xmpGImg:image>${data}</xmpGImg:image>`));
+    expect(res.status).toBe(201);
+    const body = await res.json<Uploaded>();
+    const stored = new Uint8Array(await (await env.BUCKET.get(new URL(body.url).pathname.slice(1)))!.arrayBuffer());
+    expect(includes(stored, data)).toBe(true);
   });
 
   it.each([
@@ -118,8 +146,12 @@ describe("POST /api/assets", () => {
     ["WebP Exif", webpExif(false)],
     ["GIF XMP", gif(xmp(false))],
     ["AVIF", avif(false)],
-  ])("accepts an image with metadata but no location in %s", async (_, bytes) => {
-    expect((await upload(bytes)).status).toBe(201);
+  ])("stores an image without location data unchanged in %s", async (_, bytes) => {
+    const res = await upload(bytes);
+    expect(res.status).toBe(201);
+    const body = await res.json<Uploaded>();
+    const stored = new Uint8Array(await (await env.BUCKET.get(new URL(body.url).pathname.slice(1)))!.arrayBuffer());
+    expect(stored).toEqual(bytes);
   });
 
   it.each([
@@ -128,8 +160,10 @@ describe("POST /api/assets", () => {
     ["an Exif item in AVIF", avif(true)],
     ["ImageMagick's Raw profile type APP1 in PNG", png(["tEXt", new Uint8Array([...new TextEncoder().encode("Raw profile type APP1"), 0, 0x30])])],
     ["JPEG extended XMP chunks with a gap", jpegExtendedXmpGap()],
+    ["JPEG extended XMP with another GUID's chunk in between", jpegExtendedXmpForeignChunk()],
+    ["UTF-16 XMP with GPS", jpegXmpBytes(utf16le(xmp(true)))],
     ["compressed Exif in a PNG zxIf chunk", png(["zxIf", new Uint8Array([0, 120, 156])])],
-  ])("refuses metadata it cannot read: %s", async (_, bytes) => {
+  ])("refuses an image whose location data it cannot remove: %s", async (_, bytes) => {
     expect((await upload(bytes)).status).toBe(422);
   });
 });

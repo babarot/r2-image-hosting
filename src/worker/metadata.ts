@@ -11,6 +11,8 @@ export type MetadataBlock = {
   // For a JPEG extended XMP chunk: which extended XMP it belongs to, its full length, and where
   // this chunk's text goes in it
   extended?: { guid: string; totalLength: number; offset: number };
+  // For a PNG chunk: where the chunk starts, so its CRC can be recomputed after an edit
+  pngChunk?: number;
 };
 
 export type MetadataScan = {
@@ -128,7 +130,7 @@ function scanPng(r: Reader): MetadataScan {
     const data = o + 8;
     r.need(data, length + 4);
     if (type === "eXIf") {
-      result.blocks.push({ kind: "exif", offset: data, length });
+      result.blocks.push({ kind: "exif", offset: data, length, pngChunk: o });
     } else if (type === "zxIf") {
       result.unreadable.push("compressed Exif in a PNG zxIf chunk");
     } else if (type === "iTXt" || type === "zTXt" || type === "tEXt") {
@@ -153,7 +155,7 @@ function scanPng(r: Reader): MetadataScan {
             }
             t = end + 1;
           }
-          result.blocks.push({ kind: "xmp", offset: t, length: data + length - t });
+          result.blocks.push({ kind: "xmp", offset: t, length: data + length - t, pngChunk: o });
         }
       } else if (isMetadata) {
         // ImageMagick's "Raw profile type exif" and other encodings
@@ -190,15 +192,22 @@ function scanWebp(r: Reader): MetadataScan {
 
 function scanGif(r: Reader): MetadataScan {
   const result: MetadataScan = { blocks: [], unreadable: [] };
-  // XMP lives in an application extension; its text is spread over sub-blocks, so report the
-  // whole extension for the text search.
+  // XMP lives in an application extension. Its text is written as is, not in sub-blocks, and is
+  // followed by a 258-byte "magic trailer" (0x01, 0xFF down to 0x00, then 0x00) that lets GIF
+  // readers skip it. The text is everything up to the trailer.
   const marker = [0x21, 0xff, 0x0b, ...new TextEncoder().encode("XMP DataXMP")];
+  const trailer = [0x01, 0xff, 0xfe, 0xfd, 0xfc];
+  const at = (o: number, seq: number[]) => seq.every((b, k) => r.bytes[o + k] === b);
   for (let o = 0; o + marker.length <= r.bytes.length; o++) {
-    if (marker.every((b, i) => r.bytes[o + i] === b)) {
-      let t = o + marker.length;
-      while (t < r.bytes.length && r.bytes[t] !== 0) t += r.bytes[t] + 1;
-      result.blocks.push({ kind: "xmp", offset: o + marker.length, length: t - o - marker.length });
+    if (!at(o, marker)) continue;
+    const start = o + marker.length;
+    let end = start;
+    while (end + trailer.length <= r.bytes.length && !at(end, trailer)) end++;
+    if (end + trailer.length > r.bytes.length) {
+      throw new UnreadableMetadataError("GIF XMP without its trailer");
     }
+    result.blocks.push({ kind: "xmp", offset: start, length: end - start });
+    o = end;
   }
   return result;
 }
@@ -225,25 +234,6 @@ function scanIsoBmff(r: Reader): MetadataScan {
   return result;
 }
 
-const gpsInfoTag = 0x8825;
-
-// Whether the TIFF data of an Exif block has a GPS IFD.
-export function exifHasGps(bytes: Uint8Array, block: MetadataBlock): boolean {
-  const r = new Reader(bytes.subarray(block.offset, block.offset + block.length));
-  const order = r.ascii(0, 2);
-  if (order !== "II" && order !== "MM") throw new UnreadableMetadataError("unknown TIFF byte order");
-  const le = order === "II";
-  const u16 = (o: number) => (r.need(o, 2), r.view.getUint16(o, le));
-  const u32 = (o: number) => (r.need(o, 4), r.view.getUint32(o, le));
-  if (u16(2) !== 42) throw new UnreadableMetadataError("not TIFF data");
-  const ifd0 = u32(4);
-  const count = u16(ifd0);
-  for (let i = 0; i < count; i++) {
-    if (u16(ifd0 + 2 + i * 12) === gpsInfoTag) return true;
-  }
-  return false;
-}
-
 // Whether XMP text names a GPS property (GPSLatitude and the like), with or without a prefix.
 // XML does not allow character references in names, so the name is always spelled out; NULs are
 // dropped first so UTF-16 and UTF-32 text matches too.
@@ -252,26 +242,9 @@ export function xmpTextHasGps(bytes: Uint8Array): boolean {
   return /GPS[A-Z][A-Za-z]/.test(text);
 }
 
-function xmpHasGps(bytes: Uint8Array, blocks: MetadataBlock[]): boolean {
-  const slice = (b: MetadataBlock) => bytes.subarray(b.offset, b.offset + b.length);
-  if (blocks.some((b) => !b.extended && xmpTextHasGps(slice(b)))) return true;
-  // A JPEG extended XMP is split over segments, and a file may hold the chunks of several. Put
-  // each back together by its GUID, as readers do, so a name cut at a chunk boundary is found
-  // and chunks of another GUID cannot be slipped in between.
-  const byGuid = new Map<string, MetadataBlock[]>();
-  for (const b of blocks) {
-    if (!b.extended) continue;
-    byGuid.set(b.extended.guid, [...(byGuid.get(b.extended.guid) ?? []), b]);
-  }
-  for (const chunks of byGuid.values()) {
-    if (xmpTextHasGps(joinExtendedXmp(bytes, chunks))) return true;
-  }
-  return false;
-}
-
 // Joins the chunks of one extended XMP, refusing chunks that disagree on the full length, leave
 // a gap or overlap.
-function joinExtendedXmp(bytes: Uint8Array, chunks: MetadataBlock[]): Uint8Array {
+export function joinExtendedXmp(bytes: Uint8Array, chunks: MetadataBlock[]): Uint8Array {
   const total = chunks[0].extended?.totalLength ?? 0;
   // The chunks are all in this file, so the full length cannot exceed it.
   if (total > bytes.length) throw new UnreadableMetadataError("extended XMP longer than the file");
@@ -288,14 +261,4 @@ function joinExtendedXmp(bytes: Uint8Array, chunks: MetadataBlock[]): Uint8Array
   }
   if (next !== total) throw new UnreadableMetadataError("incomplete extended XMP");
   return joined;
-}
-
-export type LocationCheck = { hasLocation: boolean; unreadable: string[] };
-
-export function checkLocation(bytes: Uint8Array, format: ImageFormat): LocationCheck {
-  const scan = scanMetadata(bytes, format);
-  const hasLocation =
-    scan.blocks.some((b) => b.kind === "exif" && exifHasGps(bytes, b)) ||
-    xmpHasGps(bytes, scan.blocks.filter((b) => b.kind === "xmp"));
-  return { hasLocation, unreadable: scan.unreadable };
 }

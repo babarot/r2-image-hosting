@@ -1,0 +1,278 @@
+import { crc32 } from "./crc32";
+import type { ImageFormat } from "./formats";
+import {
+  joinExtendedXmp,
+  type MetadataBlock,
+  scanMetadata,
+  UnreadableMetadataError,
+  xmpTextHasGps,
+} from "./metadata";
+
+// Removes location data from an image without changing its length, so no offset in the file
+// moves. Returns a copy; the input is left as it was. Throws UnreadableMetadataError when the
+// location data cannot be removed with certainty, and the image must not be published then.
+export function removeLocation(input: Uint8Array, format: ImageFormat): Uint8Array {
+  const bytes = new Uint8Array(input);
+  const scan = scanMetadata(bytes, format);
+  if (scan.unreadable.length > 0) {
+    throw new UnreadableMetadataError(scan.unreadable[0]);
+  }
+
+  const edited = new Set<number>();
+  for (const block of scan.blocks) {
+    if (block.kind === "exif" && removeExifGps(bytes, block)) {
+      if (block.pngChunk !== undefined) edited.add(block.pngChunk);
+    }
+  }
+
+  const xmpBlocks = scan.blocks.filter((b) => b.kind === "xmp");
+  for (const block of xmpBlocks.filter((b) => !b.extended)) {
+    const text = bytes.subarray(block.offset, block.offset + block.length);
+    const ranges = xmlGpsRanges(text);
+    for (const [from, to] of ranges) text.fill(0x20, from, to);
+    if (ranges.length > 0 && block.pngChunk !== undefined) edited.add(block.pngChunk);
+  }
+  for (const chunks of groupExtended(xmpBlocks)) {
+    removeExtendedXmpGps(bytes, chunks);
+  }
+
+  for (const chunk of edited) updatePngCrc(bytes, chunk);
+
+  // Check the result the way the upload check does, so a case the removal missed is refused.
+  assertNoLocation(bytes, format);
+  return bytes;
+}
+
+function assertNoLocation(bytes: Uint8Array, format: ImageFormat) {
+  const scan = scanMetadata(bytes, format);
+  const xmpBlocks = scan.blocks.filter((b) => b.kind === "xmp");
+  const left =
+    scan.blocks.some((b) => b.kind === "exif" && gpsEntry(bytes, b) !== undefined) ||
+    xmpBlocks.some(
+      (b) => !b.extended && xmlGpsRanges(bytes.subarray(b.offset, b.offset + b.length)).length > 0,
+    ) ||
+    groupExtended(xmpBlocks).some((chunks) => xmlGpsRanges(joinExtendedXmp(bytes, chunks)).length > 0);
+  if (left) throw new UnreadableMetadataError("location data is left after removing it");
+}
+
+function groupExtended(blocks: MetadataBlock[]): MetadataBlock[][] {
+  const byGuid = new Map<string, MetadataBlock[]>();
+  for (const b of blocks) {
+    if (b.extended) byGuid.set(b.extended.guid, [...(byGuid.get(b.extended.guid) ?? []), b]);
+  }
+  return [...byGuid.values()];
+}
+
+// Finds the GPS ranges on the joined extended XMP and blanks them in the chunks they fall in.
+function removeExtendedXmpGps(bytes: Uint8Array, chunks: MetadataBlock[]) {
+  const joined = joinExtendedXmp(bytes, chunks);
+  for (const [from, to] of xmlGpsRanges(joined)) {
+    for (const c of chunks) {
+      const start = c.extended?.offset ?? 0;
+      const lo = Math.max(from, start);
+      const hi = Math.min(to, start + c.length);
+      if (lo < hi) bytes.fill(0x20, c.offset + (lo - start), c.offset + (hi - start));
+    }
+  }
+}
+
+function updatePngCrc(bytes: Uint8Array, chunk: number) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const length = view.getUint32(chunk);
+  const crc = crc32(bytes.subarray(chunk + 4, chunk + 8 + length));
+  view.setUint32(chunk + 8 + length, crc);
+}
+
+// --- Exif -------------------------------------------------------------------------------
+
+const gpsInfoTag = 0x8825;
+const typeSizes: Record<number, number> = {
+  1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 13: 4,
+};
+
+type Tiff = {
+  view: DataView;
+  le: boolean;
+  length: number;
+  u16: (o: number) => number;
+  u32: (o: number) => number;
+  need: (o: number, n: number) => void;
+};
+
+function openTiff(bytes: Uint8Array, block: MetadataBlock): Tiff {
+  const view = new DataView(bytes.buffer, bytes.byteOffset + block.offset, block.length);
+  const need = (o: number, n: number) => {
+    if (o < 0 || n < 0 || o + n > block.length) {
+      throw new UnreadableMetadataError("Exif data runs past its block");
+    }
+  };
+  const order = String.fromCharCode(view.getUint8(0), view.getUint8(1));
+  if (order !== "II" && order !== "MM") throw new UnreadableMetadataError("unknown TIFF byte order");
+  const le = order === "II";
+  const u16 = (o: number) => (need(o, 2), view.getUint16(o, le));
+  const u32 = (o: number) => (need(o, 4), view.getUint32(o, le));
+  if (u16(2) !== 42) throw new UnreadableMetadataError("not TIFF data");
+  return { view, le, length: block.length, u16, u32, need };
+}
+
+// The index of the GPSInfo entry in IFD0, if there is one.
+function gpsEntry(bytes: Uint8Array, block: MetadataBlock): number | undefined {
+  const t = openTiff(bytes, block);
+  const ifd0 = t.u32(4);
+  const count = t.u16(ifd0);
+  for (let i = 0; i < count; i++) {
+    if (t.u16(ifd0 + 2 + i * 12) === gpsInfoTag) return i;
+  }
+  return undefined;
+}
+
+// Zero-fills the GPS IFD and every value it points to, then takes the GPSInfo entry out of IFD0
+// by moving the later entries and the next-IFD offset up. The freed 12 bytes become zeros,
+// which TIFF allows as unused space.
+function removeExifGps(bytes: Uint8Array, block: MetadataBlock): boolean {
+  const index = gpsEntry(bytes, block);
+  if (index === undefined) return false;
+  const t = openTiff(bytes, block);
+  const zero = (o: number, n: number) => {
+    t.need(o, n);
+    bytes.fill(0, block.offset + o, block.offset + o + n);
+  };
+
+  const ifd0 = t.u32(4);
+  const count = t.u16(ifd0);
+  const gpsIfd = t.u32(ifd0 + 2 + index * 12 + 8);
+  const gpsCount = t.u16(gpsIfd);
+  t.need(gpsIfd, 2 + gpsCount * 12 + 4);
+  for (let i = 0; i < gpsCount; i++) {
+    const entry = gpsIfd + 2 + i * 12;
+    const type = t.u16(entry + 2);
+    const n = t.u32(entry + 4);
+    const size = (typeSizes[type] ?? 0) * n;
+    if (typeSizes[type] === undefined) throw new UnreadableMetadataError("unknown Exif value type");
+    if (size > 4) zero(t.u32(entry + 8), size);
+  }
+  zero(gpsIfd, 2 + gpsCount * 12 + 4);
+
+  // Move the entries after GPSInfo and the next-IFD offset up by one entry.
+  const entries = ifd0 + 2;
+  const tail = entries + count * 12 + 4;
+  t.need(entries, count * 12 + 4);
+  const at = block.offset + entries + index * 12;
+  bytes.copyWithin(at, at + 12, block.offset + tail);
+  bytes.fill(0, block.offset + tail - 12, block.offset + tail);
+  t.view.setUint16(ifd0, count - 1, t.le);
+  return true;
+}
+
+// --- XMP --------------------------------------------------------------------------------
+
+const gpsName = /^GPS[A-Z]/;
+const localName = (qname: string) => qname.slice(qname.indexOf(":") + 1);
+
+// Finds the GPS properties in XMP text as XML: elements and attributes whose local name starts
+// with GPS. Only markup is read, never text content, so data such as an embedded base64
+// thumbnail is not touched. Returns ranges to blank with spaces, which keeps the XML well-formed:
+// a whole element, or a whole name="value" inside a start tag.
+export function xmlGpsRanges(text: Uint8Array): [number, number][] {
+  if (text.includes(0)) {
+    // UTF-16 or UTF-32 text cannot be blanked byte by byte; refuse it only if it names GPS.
+    if (xmpTextHasGps(text)) throw new UnreadableMetadataError("XMP in UTF-16 or UTF-32");
+    return [];
+  }
+  const s = new TextDecoder("latin1").decode(text);
+  const ranges: [number, number][] = [];
+  const stack: { name: string; gpsStart?: number }[] = [];
+  let i = 0;
+  while (true) {
+    const lt = s.indexOf("<", i);
+    if (lt < 0) break;
+    if (s.startsWith("<!--", lt)) {
+      i = endOf(s, "-->", lt);
+      continue;
+    }
+    if (s.startsWith("<![CDATA[", lt)) {
+      i = endOf(s, "]]>", lt);
+      continue;
+    }
+    if (s.startsWith("<?", lt)) {
+      i = endOf(s, "?>", lt);
+      continue;
+    }
+    if (s.startsWith("<!", lt)) {
+      i = endOf(s, ">", lt);
+      continue;
+    }
+    const gt = tagEnd(s, lt);
+    if (s[lt + 1] === "/") {
+      const name = s.slice(lt + 2, gt - 1).trim();
+      const open = stack.pop();
+      if (!open || open.name !== name) throw new UnreadableMetadataError("XMP is not well-formed");
+      if (open.gpsStart !== undefined) ranges.push([open.gpsStart, gt]);
+      i = gt;
+      continue;
+    }
+    const selfClosing = s[gt - 2] === "/";
+    const body = s.slice(lt + 1, selfClosing ? gt - 2 : gt - 1);
+    const name = body.match(/^[^\s/>]+/)?.[0] ?? "";
+    if (!name) throw new UnreadableMetadataError("XMP is not well-formed");
+    const insideGps = stack.some((e) => e.gpsStart !== undefined);
+    const isGps = gpsName.test(localName(name));
+    if (!insideGps) {
+      if (isGps) {
+        if (selfClosing) ranges.push([lt, gt]);
+      } else {
+        for (const [from, to] of gpsAttributes(body, lt + 1 + name.length, name.length)) {
+          ranges.push([from, to]);
+        }
+      }
+    }
+    if (!selfClosing) stack.push({ name, gpsStart: isGps && !insideGps ? lt : undefined });
+    i = gt;
+  }
+  if (stack.length > 0) throw new UnreadableMetadataError("XMP is not well-formed");
+  return ranges;
+}
+
+function endOf(s: string, marker: string, from: number): number {
+  const at = s.indexOf(marker, from);
+  if (at < 0) throw new UnreadableMetadataError("XMP is not well-formed");
+  return at + marker.length;
+}
+
+// The index just past the ">" that ends the tag at lt, skipping ">" inside quoted values.
+function tagEnd(s: string, lt: number): number {
+  let quote = "";
+  for (let i = lt + 1; i < s.length; i++) {
+    const c = s[i];
+    if (quote) {
+      if (c === quote) quote = "";
+    } else if (c === '"' || c === "'") {
+      quote = c;
+    } else if (c === "<") {
+      break;
+    } else if (c === ">") {
+      return i + 1;
+    }
+  }
+  throw new UnreadableMetadataError("XMP is not well-formed");
+}
+
+// The ranges of name="value" attributes with a GPS local name in a start tag's body, given
+// where the attributes begin in the whole text.
+function gpsAttributes(body: string, base: number, skip: number): [number, number][] {
+  const ranges: [number, number][] = [];
+  const attr = /\s*([^\s=]+)\s*=\s*("[^"]*"|'[^']*')/y;
+  let i = skip;
+  while (i < body.length) {
+    if (/\s/.test(body[i]) && body.slice(i).trim() === "") break;
+    attr.lastIndex = i;
+    const m = attr.exec(body);
+    if (!m) throw new UnreadableMetadataError("XMP is not well-formed");
+    if (gpsName.test(localName(m[1]))) {
+      const start = i + (m[0].length - m[0].trimStart().length);
+      ranges.push([base - skip + start, base - skip + i + m[0].length]);
+    }
+    i += m[0].length;
+  }
+  return ranges;
+}

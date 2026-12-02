@@ -1,7 +1,8 @@
 import { Hono } from "hono";
 import type { AccessVariables } from "./access";
 import { detectFormat } from "./formats";
-import { checkLocation, UnreadableMetadataError } from "./metadata";
+import { UnreadableMetadataError } from "./metadata";
+import { removeLocation } from "./strip";
 
 export const maxUploadBytes = 10 * 1024 * 1024;
 
@@ -71,25 +72,20 @@ assets.post("/", async (c) => {
     return c.json({ error: "the file is larger than 10 MiB" }, 413);
   }
 
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const format = detectFormat(bytes);
+  const original = new Uint8Array(await file.arrayBuffer());
+  const format = detectFormat(original);
   if (!format) {
     return c.json({ error: "only JPEG, PNG, GIF, WebP and AVIF images are accepted" }, 415);
   }
 
-  // Location data is removed before publishing in a later version. Until then an image that
-  // carries it, or whose metadata cannot be read, is refused rather than published.
+  // Location data is removed before the image is stored; the SHA-256 is of the stored bytes. An
+  // image whose location data cannot be removed with certainty is refused, never published.
+  let bytes: Uint8Array;
   try {
-    const location = checkLocation(bytes, format.format);
-    if (location.unreadable.length > 0) {
-      return c.json({ error: `the image's metadata cannot be read: ${location.unreadable[0]}` }, 422);
-    }
-    if (location.hasLocation) {
-      return c.json({ error: "the image has location data; remove it before uploading" }, 422);
-    }
+    bytes = removeLocation(original, format.format);
   } catch (e) {
     if (e instanceof UnreadableMetadataError) {
-      return c.json({ error: `the image's metadata cannot be read: ${e.message}` }, 422);
+      return c.json({ error: `the image's location data cannot be removed: ${e.message}` }, 422);
     }
     throw e;
   }
