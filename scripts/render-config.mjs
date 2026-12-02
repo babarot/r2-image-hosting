@@ -1,0 +1,56 @@
+// Writes wrangler.jsonc for a deployment from wrangler.example.jsonc and environment variables,
+// so CI can deploy without the deployment's values in the repository. Refuses to write a config
+// that would publish URLs on the template's placeholder domain or leave Access unset.
+import { readFileSync, writeFileSync } from "node:fs";
+import { parse } from "jsonc-parser";
+
+const required = [
+  "WORKER_NAME",
+  "ADMIN_HOST",
+  "D1_DATABASE_NAME",
+  "D1_DATABASE_ID",
+  "R2_BUCKET_NAME",
+  "APP_NAME",
+  "PUBLIC_BASE_URL",
+  "ACCESS_TEAM_DOMAIN",
+  "ACCESS_AUD",
+];
+
+const env = process.env;
+const missing = required.filter((name) => !env[name]);
+if (missing.length > 0) {
+  console.error(`Missing environment variables: ${missing.join(", ")}`);
+  process.exit(1);
+}
+
+const publicBaseUrl = env.PUBLIC_BASE_URL;
+const url = URL.canParse(publicBaseUrl) ? new URL(publicBaseUrl) : undefined;
+if (!url || url.protocol !== "https:" || publicBaseUrl.endsWith("/") || url.pathname !== "/") {
+  console.error(`PUBLIC_BASE_URL must be an https origin without a trailing slash: ${publicBaseUrl}`);
+  process.exit(1);
+}
+if (url.hostname === "media.example" || url.hostname.endsWith(".example")) {
+  console.error(`PUBLIC_BASE_URL is still the template's placeholder: ${publicBaseUrl}`);
+  process.exit(1);
+}
+if (!/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(env.ACCESS_TEAM_DOMAIN)) {
+  console.error(`ACCESS_TEAM_DOMAIN must be <team>.cloudflareaccess.com: ${env.ACCESS_TEAM_DOMAIN}`);
+  process.exit(1);
+}
+
+const config = parse(readFileSync("wrangler.example.jsonc", "utf8"));
+config.name = env.WORKER_NAME;
+config.routes = [{ pattern: env.ADMIN_HOST, custom_domain: true }];
+config.d1_databases[0].database_name = env.D1_DATABASE_NAME;
+config.d1_databases[0].database_id = env.D1_DATABASE_ID;
+config.r2_buckets[0].bucket_name = env.R2_BUCKET_NAME;
+config.vars = {
+  ...config.vars,
+  APP_NAME: env.APP_NAME,
+  PUBLIC_BASE_URL: publicBaseUrl,
+  ACCESS_TEAM_DOMAIN: env.ACCESS_TEAM_DOMAIN,
+  ACCESS_AUD: env.ACCESS_AUD,
+};
+
+writeFileSync("wrangler.jsonc", `${JSON.stringify(config, null, 2)}\n`);
+console.log(`Wrote wrangler.jsonc for ${config.name} (${env.ADMIN_HOST}, ${publicBaseUrl})`);
