@@ -31,6 +31,6 @@ $ npm test
 | `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` | your team domain and the Access application's AUD tag |
 | `PUBLIC_ZONE_ID` | optional: the zone id of the public domain |
 
-Deleting an image purges it from Cloudflare's cache, which needs `PUBLIC_ZONE_ID` and a Worker secret `CACHE_PURGE_TOKEN` (an API token allowed to purge that zone's cache, set with `wrangler secret put`). Images are cached for a year, so without them a deleted image can still be served from the edge: deleting then removes the object but keeps the asset as `deleting` (listed with `GET /api/assets?status=deleting`) and answers 202, and deleting it again after the purge is set up finishes the job.
+Deleting an image purges it from Cloudflare's cache, which needs `PUBLIC_ZONE_ID` and a Worker secret `CACHE_PURGE_TOKEN` (an API token allowed to purge that zone's cache, set with `wrangler secret put`). Images are cached for a year, so without them a deleted image can still be served from the edge: deleting then removes the object but keeps the asset as `deleting` (listed with `GET /api/assets?status=deleting`) and answers 202, and deleting it again after the purge is set up finishes the job. Until it finishes, uploading the same image again is refused with 409.
 
 The CI workflow deploys from `main` in the `production` environment. `ADMIN_HOST`, `D1_DATABASE_ID`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` are secrets of it, so the logs mask them, together with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; the other values are variables.
