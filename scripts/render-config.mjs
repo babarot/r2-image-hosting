@@ -55,6 +55,16 @@ if (
   process.exit(1);
 }
 
+// In GitHub Actions the identifying values are secrets, which the logs mask only where the whole
+// value appears. wrangler cuts long values short ("e899f41b...") when it lists the bindings, so
+// mask their leading parts too. Workflow commands are consumed by the runner, not printed.
+if (env.GITHUB_ACTIONS === "true") {
+  for (const value of [adminHost, env.D1_DATABASE_ID, env.ACCESS_TEAM_DOMAIN, env.ACCESS_AUD]) {
+    console.log(`::add-mask::${value}`);
+    for (let n = 30; n < value.length; n++) console.log(`::add-mask::${value.slice(0, n)}`);
+  }
+}
+
 const config = parse(readFileSync("wrangler.example.jsonc", "utf8"));
 config.name = env.WORKER_NAME;
 config.routes = [{ pattern: adminHost, custom_domain: true }];
