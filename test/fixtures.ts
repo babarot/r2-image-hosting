@@ -1,0 +1,110 @@
+// Small images built byte by byte, with and without location metadata.
+
+const enc = new TextEncoder();
+
+function concat(...parts: (Uint8Array | number[] | string)[]): Uint8Array {
+  const arrays = parts.map((p) =>
+    typeof p === "string" ? enc.encode(p) : p instanceof Uint8Array ? p : new Uint8Array(p),
+  );
+  const out = new Uint8Array(arrays.reduce((n, a) => n + a.length, 0));
+  let o = 0;
+  for (const a of arrays) {
+    out.set(a, o);
+    o += a.length;
+  }
+  return out;
+}
+
+const u16be = (n: number) => [(n >> 8) & 0xff, n & 0xff];
+const u32be = (n: number) => [(n >>> 24) & 0xff, (n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
+const u32le = (n: number) => [n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, (n >>> 24) & 0xff];
+
+const crcTable = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+
+function crc32(bytes: Uint8Array): number {
+  let c = 0xffffffff;
+  for (const b of bytes) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+// Little-endian TIFF with one IFD0 entry: GPSInfo (0x8825) or Orientation (0x0112).
+export function tiff(withGps: boolean): Uint8Array {
+  const entry = withGps
+    ? [0x25, 0x88, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0]
+    : [0x12, 0x01, 3, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+  return concat("II", [42, 0], u32le(8), [1, 0], entry, u32le(0), [0, 0, 0, 0, 0, 0]);
+}
+
+export function xmp(withGps: boolean): string {
+  const gps = withGps ? ' exif:GPSLatitude="35,40.5N" exif:GPSLongitude="139,45.5E"' : "";
+  return `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:PixelXDimension="1"${gps}/></rdf:RDF></x:xmpmeta>`;
+}
+
+const png1x1 = Uint8Array.from(
+  atob(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  ),
+  (c) => c.charCodeAt(0),
+);
+
+function pngChunk(type: string, data: Uint8Array): Uint8Array {
+  const body = concat(type, data);
+  return concat(u32be(data.length), body, u32be(crc32(body)));
+}
+
+// The 1x1 PNG with extra chunks inserted before IEND.
+export function png(...chunks: [string, Uint8Array | string][]): Uint8Array {
+  const iend = png1x1.length - 12;
+  const extra = chunks.map(([type, data]) =>
+    pngChunk(type, typeof data === "string" ? enc.encode(data) : data),
+  );
+  return concat(png1x1.subarray(0, iend), ...extra, png1x1.subarray(iend));
+}
+
+export function pngXmp(withGps: boolean): Uint8Array {
+  return png(["iTXt", concat("XML:com.adobe.xmp", [0, 0, 0, 0, 0], xmp(withGps))]);
+}
+
+function jpegSegment(marker: number, data: Uint8Array): Uint8Array {
+  return concat([0xff, marker], u16be(data.length + 2), data);
+}
+
+// SOI, APP1 segments, a tiny scan, EOI. Not decodable, but enough for the signature and metadata.
+export function jpeg(...app1: Uint8Array[]): Uint8Array {
+  return concat(
+    [0xff, 0xd8],
+    ...app1.map((d) => jpegSegment(0xe1, d)),
+    jpegSegment(0xda, new Uint8Array([1, 2, 3])),
+    [0x00, 0xff, 0xd9],
+  );
+}
+
+export const jpegExif = (withGps: boolean) => jpeg(concat("Exif\0\0", tiff(withGps)));
+export const jpegXmp = (withGps: boolean) =>
+  jpeg(concat("http://ns.adobe.com/xap/1.0/\0", xmp(withGps)));
+
+export function webpExif(withGps: boolean): Uint8Array {
+  const chunk = (type: string, data: Uint8Array) =>
+    concat(type, u32le(data.length), data, data.length % 2 ? [0] : []);
+  const body = concat("WEBP", chunk("VP8L", new Uint8Array([0x2f, 0, 0, 0, 0])), chunk("EXIF", tiff(withGps)));
+  return concat("RIFF", u32le(body.length), body);
+}
+
+export function gif(xmpText?: string): Uint8Array {
+  const header = concat("GIF89a", [1, 0, 1, 0, 0, 0, 0]);
+  const ext = xmpText
+    ? concat([0x21, 0xff, 0x0b], "XMP DataXMP", enc.encode(xmpText), [0x01, 0x00])
+    : new Uint8Array();
+  return concat(header, ext, [0x3b]);
+}
+
+export function avif(withExifItem: boolean): Uint8Array {
+  const box = (type: string, data: Uint8Array) => concat(u32be(data.length + 8), type, data);
+  const ftyp = box("ftyp", concat("avif", u32be(0), "mif1", "avif"));
+  const meta = box("meta", concat([0, 0, 0, 0], withExifItem ? "infe....Exif" : "infe....av01"));
+  return concat(ftyp, meta);
+}

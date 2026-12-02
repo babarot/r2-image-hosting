@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { type AccessKeys, accessAuth, type AccessVariables, sameOrigin } from "./access";
+import { assets } from "./assets";
 
 export type AppOptions = { accessKeys?: AccessKeys };
 
@@ -10,6 +11,7 @@ export function createApp(options: AppOptions = {}) {
   app.use("*", sameOrigin);
 
   app.get("/health", (c) => c.json({ ok: true }));
+  app.route("/assets", assets);
 
   return app;
 }
