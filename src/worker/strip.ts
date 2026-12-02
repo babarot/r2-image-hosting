@@ -2,6 +2,7 @@ import { crc32 } from "./crc32";
 import type { ImageFormat } from "./formats";
 import {
   joinExtendedXmp,
+  locationName,
   type MetadataBlock,
   scanMetadata,
   UnreadableMetadataError,
@@ -19,6 +20,9 @@ export function removeLocation(input: Uint8Array, format: ImageFormat): Uint8Arr
   }
 
   const edited = new Set<number>();
+  for (const block of scan.blocks) {
+    if (block.kind === "exif") assertGpsOnlyInIfd0(bytes, block);
+  }
   for (const block of scan.blocks) {
     if (block.kind === "exif" && removeExifGps(bytes, block)) {
       if (block.pngChunk !== undefined) edited.add(block.pngChunk);
@@ -100,6 +104,7 @@ type Tiff = {
 };
 
 function openTiff(bytes: Uint8Array, block: MetadataBlock): Tiff {
+  if (block.length < 8) throw new UnreadableMetadataError("Exif data too short for TIFF");
   const view = new DataView(bytes.buffer, bytes.byteOffset + block.offset, block.length);
   const need = (o: number, n: number) => {
     if (o < 0 || n < 0 || o + n > block.length) {
@@ -126,51 +131,96 @@ function gpsEntry(bytes: Uint8Array, block: MetadataBlock): number | undefined {
   return undefined;
 }
 
+const exifIfdTag = 0x8769;
+const interopIfdTag = 0xa005;
+const xmpInTiffTag = 0x02bc;
+
+// The standard puts the GPSInfo entry in IFD0 only, which is where it is removed. Readers such as
+// exiftool also follow one found in IFD1 or in the Exif and interoperability IFDs, and read XMP
+// stored inside Exif; such files are refused instead of handled.
+function assertGpsOnlyInIfd0(bytes: Uint8Array, block: MetadataBlock) {
+  const t = openTiff(bytes, block);
+  const seen = new Set<number>();
+  const visit = (ifd: number, isIfd0: boolean) => {
+    if (ifd === 0) return;
+    if (seen.has(ifd) || seen.size > 16) throw new UnreadableMetadataError("looping Exif IFDs");
+    seen.add(ifd);
+    const count = t.u16(ifd);
+    t.need(ifd + 2, count * 12 + 4);
+    for (let i = 0; i < count; i++) {
+      const entry = ifd + 2 + i * 12;
+      const tag = t.u16(entry);
+      if (tag === xmpInTiffTag) throw new UnreadableMetadataError("XMP inside Exif");
+      if (tag === gpsInfoTag && !isIfd0) throw new UnreadableMetadataError("GPSInfo outside IFD0");
+      if (tag === exifIfdTag || tag === interopIfdTag) visit(t.u32(entry + 8), false);
+    }
+  };
+  // IFD0 and the IFDs chained after it (IFD1 holds the thumbnail)
+  let ifd = t.u32(4);
+  let first = true;
+  while (ifd !== 0) {
+    visit(ifd, first);
+    first = false;
+    ifd = t.u32(ifd + 2 + t.u16(ifd) * 12);
+  }
+}
+
 // Zero-fills the GPS IFD and every value it points to, then takes the GPSInfo entry out of IFD0
 // by moving the later entries and the next-IFD offset up. The freed 12 bytes become zeros,
-// which TIFF allows as unused space.
+// which TIFF allows as unused space. All ranges are worked out before anything is written, and a
+// value that overlaps the TIFF header, IFD0 or the GPS IFD is refused: zeroing it first could
+// hide the entries that point to the coordinates.
 function removeExifGps(bytes: Uint8Array, block: MetadataBlock): boolean {
   const index = gpsEntry(bytes, block);
   if (index === undefined) return false;
   const t = openTiff(bytes, block);
-  const zero = (o: number, n: number) => {
-    t.need(o, n);
-    bytes.fill(0, block.offset + o, block.offset + o + n);
-  };
 
   const ifd0 = t.u32(4);
   const count = t.u16(ifd0);
+  const ifd0Range: [number, number] = [ifd0, ifd0 + 2 + count * 12 + 4];
   const gpsIfd = t.u32(ifd0 + 2 + index * 12 + 8);
   const gpsCount = t.u16(gpsIfd);
-  t.need(gpsIfd, 2 + gpsCount * 12 + 4);
+  const gpsRange: [number, number] = [gpsIfd, gpsIfd + 2 + gpsCount * 12 + 4];
+  t.need(gpsRange[0], gpsRange[1] - gpsRange[0]);
+  t.need(ifd0Range[0], ifd0Range[1] - ifd0Range[0]);
+  const structure: [number, number][] = [[0, 8], ifd0Range, gpsRange];
+  const overlaps = (a: [number, number], b: [number, number]) => a[0] < b[1] && b[0] < a[1];
+  if (overlaps(ifd0Range, gpsRange)) throw new UnreadableMetadataError("GPS IFD overlaps IFD0");
+
+  const values: [number, number][] = [];
   for (let i = 0; i < gpsCount; i++) {
     const entry = gpsIfd + 2 + i * 12;
-    const type = t.u16(entry + 2);
-    const n = t.u32(entry + 4);
-    const size = (typeSizes[type] ?? 0) * n;
-    if (typeSizes[type] === undefined) throw new UnreadableMetadataError("unknown Exif value type");
-    if (size > 4) zero(t.u32(entry + 8), size);
+    const typeSize = typeSizes[t.u16(entry + 2)];
+    if (typeSize === undefined) throw new UnreadableMetadataError("unknown Exif value type");
+    const size = typeSize * t.u32(entry + 4);
+    if (size <= 4) continue;
+    const range: [number, number] = [t.u32(entry + 8), t.u32(entry + 8) + size];
+    t.need(range[0], size);
+    if (structure.some((s) => overlaps(range, s))) {
+      throw new UnreadableMetadataError("a GPS value overlaps the Exif structure");
+    }
+    values.push(range);
   }
-  zero(gpsIfd, 2 + gpsCount * 12 + 4);
+
+  for (const [from, to] of [...values, gpsRange]) {
+    bytes.fill(0, block.offset + from, block.offset + to);
+  }
 
   // Move the entries after GPSInfo and the next-IFD offset up by one entry.
-  const entries = ifd0 + 2;
-  const tail = entries + count * 12 + 4;
-  t.need(entries, count * 12 + 4);
-  const at = block.offset + entries + index * 12;
-  bytes.copyWithin(at, at + 12, block.offset + tail);
-  bytes.fill(0, block.offset + tail - 12, block.offset + tail);
+  const at = block.offset + ifd0 + 2 + index * 12;
+  const tail = block.offset + ifd0Range[1];
+  bytes.copyWithin(at, at + 12, tail);
+  bytes.fill(0, tail - 12, tail);
   t.view.setUint16(ifd0, count - 1, t.le);
   return true;
 }
 
 // --- XMP --------------------------------------------------------------------------------
 
-const gpsName = /^GPS[A-Z]/;
 const localName = (qname: string) => qname.slice(qname.indexOf(":") + 1);
 
-// Finds the GPS properties in XMP text as XML: elements and attributes whose local name starts
-// with GPS. Only markup is read, never text content, so data such as an embedded base64
+// Finds the location properties in XMP text as XML: elements and attributes whose local name
+// contains gps, latitude or longitude. Only markup is read, never text content, so data such as an embedded base64
 // thumbnail is not touched. Returns ranges to blank with spaces, which keeps the XML well-formed:
 // a whole element, or a whole name="value" inside a start tag.
 export function xmlGpsRanges(text: Uint8Array): [number, number][] {
@@ -216,7 +266,7 @@ export function xmlGpsRanges(text: Uint8Array): [number, number][] {
     const name = body.match(/^[^\s/>]+/)?.[0] ?? "";
     if (!name) throw new UnreadableMetadataError("XMP is not well-formed");
     const insideGps = stack.some((e) => e.gpsStart !== undefined);
-    const isGps = gpsName.test(localName(name));
+    const isGps = locationName.test(localName(name));
     if (!insideGps) {
       if (isGps) {
         if (selfClosing) ranges.push([lt, gt]);
@@ -268,7 +318,7 @@ function gpsAttributes(body: string, base: number, skip: number): [number, numbe
     attr.lastIndex = i;
     const m = attr.exec(body);
     if (!m) throw new UnreadableMetadataError("XMP is not well-formed");
-    if (gpsName.test(localName(m[1]))) {
+    if (locationName.test(localName(m[1]))) {
       const start = i + (m[0].length - m[0].trimStart().length);
       ranges.push([base - skip + start, base - skip + i + m[0].length]);
     }

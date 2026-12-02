@@ -7,6 +7,7 @@ import {
   gif,
   gpsLatitudeBytes,
   includes,
+  jpeg,
   pngCrcsAreValid,
   tiff,
   jpegExif,
@@ -15,7 +16,14 @@ import {
   pngXmp,
   jpegExtendedXmpForeignChunk,
   jpegExtendedXmpGap,
+  jpegExifAfterScan,
   jpegExtendedXmpSplit,
+  jpegMpf,
+  jpegWithVideo,
+  pngWithTrailingExif,
+  tiffGpsInIfd1,
+  tiffOverlappingGpsValue,
+  xmpDji,
   jpegXmpBytes,
   utf16le,
   webpExif,
@@ -110,6 +118,9 @@ describe("POST /api/assets", () => {
     ["GIF XMP", gif(xmp(true))],
     ["XMP without a prefix", jpegXmpBytes(new TextEncoder().encode(xmpDefaultNamespace))],
     ["JPEG extended XMP split inside a name", jpegExtendedXmpSplit()],
+    ["DJI's XMP", jpegXmpBytes(new TextEncoder().encode(xmpDji))],
+    ["the second image of an MPF JPEG", jpegMpf()],
+    ["Exif after the first scan of a JPEG", jpegExifAfterScan()],
   ])("removes location data in %s and stores the rest", async (_, bytes) => {
     const res = await upload(bytes);
     expect(res.status).toBe(201);
@@ -121,6 +132,7 @@ describe("POST /api/assets", () => {
     expect(includes(stored, [0x25, 0x88, 4, 0])).toBe(false);
     expect(includes(stored, "GPSLatitude")).toBe(false);
     expect(includes(stored, "35,40.5N")).toBe(false);
+    expect(includes(stored, "35.676200")).toBe(false);
     if (includes(bytes, [0x12, 0x01, 3, 0])) expect(includes(stored, [0x12, 0x01, 3, 0])).toBe(true);
     if (detectFormat(stored)?.format === "png") expect(pngCrcsAreValid(stored)).toBe(true);
     // The same upload again is the same asset: the hash is of the stored bytes.
@@ -162,6 +174,11 @@ describe("POST /api/assets", () => {
     ["JPEG extended XMP chunks with a gap", jpegExtendedXmpGap()],
     ["JPEG extended XMP with another GUID's chunk in between", jpegExtendedXmpForeignChunk()],
     ["UTF-16 XMP with GPS", jpegXmpBytes(utf16le(xmp(true)))],
+    ["a video after the end of a JPEG", jpegWithVideo()],
+    ["Exif after the end of a PNG", pngWithTrailingExif()],
+    ["a GPSInfo entry in IFD1", jpeg(new Uint8Array([...new TextEncoder().encode("Exif\0\0"), ...tiffGpsInIfd1()]))],
+    ["a GPS value overlapping the GPS IFD", jpeg(new Uint8Array([...new TextEncoder().encode("Exif\0\0"), ...tiffOverlappingGpsValue()]))],
+    ["an Exif segment with only its header", jpeg(new TextEncoder().encode("Exif\0\0"))],
     ["compressed Exif in a PNG zxIf chunk", png(["zxIf", new Uint8Array([0, 120, 156])])],
   ])("refuses an image whose location data it cannot remove: %s", async (_, bytes) => {
     expect((await upload(bytes)).status).toBe(422);

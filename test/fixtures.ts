@@ -199,3 +199,64 @@ export function pngCrcsAreValid(bytes: Uint8Array): boolean {
   }
   return true;
 }
+
+// DJI drones write the location in XMP with "Gps" in lower case
+export const xmpDji =
+  '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:drone-dji="http://www.dji.com/drone-dji/1.0/" drone-dji:GpsLatitude="+35.676200" drone-dji:GpsLongtitude="+139.650300" drone-dji:RelativeAltitude="+40.00"/></rdf:RDF></x:xmpmeta>';
+
+// Two JPEGs back to back, as MPF stores the extra images of a phone photo
+export function jpegMpf(): Uint8Array {
+  return concat(jpegExif(false), jpegExif(true));
+}
+
+// A progressive-style JPEG whose Exif comes after the first scan
+export function jpegExifAfterScan(): Uint8Array {
+  const sos = jpegSegment(0xda, new Uint8Array([1, 2, 3]));
+  return concat(
+    [0xff, 0xd8],
+    sos,
+    [0x11, 0xff, 0x00, 0x22, 0xff, 0xd0, 0x33],
+    jpegSegment(0xe1, concat("Exif\0\0", tiff(true))),
+    sos,
+    [0x44],
+    [0xff, 0xd9],
+  );
+}
+
+// A motion photo: a JPEG with an MP4 after its end
+export function jpegWithVideo(): Uint8Array {
+  return concat(jpeg(), u32be(24), "ftypmp42", u32be(0), "isommp42");
+}
+
+export function pngWithTrailingExif(): Uint8Array {
+  return concat(png(), "Exif\0\0", tiff(true));
+}
+
+// TIFF whose GPSInfo entry is in IFD1 instead of IFD0
+export function tiffGpsInIfd1(): Uint8Array {
+  const orientation = [0x12, 0x01, 3, 0, ...u32le(1), 1, 0, 0, 0];
+  const ifd1 = 8 + 2 + 12 + 4;
+  const gpsIfd = ifd1 + 2 + 12 + 4;
+  return concat(
+    "II", [42, 0], u32le(8),
+    [1, 0], orientation, u32le(ifd1),
+    [1, 0], [0x25, 0x88, 4, 0, ...u32le(1), ...u32le(gpsIfd)], u32le(0),
+    [1, 0], [0x01, 0x00, 2, 0, ...u32le(2), 0x4e, 0, 0, 0], u32le(0),
+  );
+}
+
+// TIFF whose first GPS value points into the GPS IFD itself, over the next entry
+export function tiffOverlappingGpsValue(): Uint8Array {
+  const orientation = [0x12, 0x01, 3, 0, ...u32le(1), 1, 0, 0, 0];
+  const gpsIfd = 8 + 2 + 2 * 12 + 4;
+  const values = gpsIfd + 2 + 2 * 12 + 4;
+  return concat(
+    "II", [42, 0], u32le(8),
+    [2, 0], orientation, [0x25, 0x88, 4, 0, ...u32le(1), ...u32le(gpsIfd)], u32le(0),
+    [2, 0],
+    [0x07, 0x00, 5, 0, ...u32le(3), ...u32le(gpsIfd + 2 + 12)],
+    [0x04, 0x00, 5, 0, ...u32le(3), ...u32le(values)],
+    u32le(0),
+    gpsLatitudeBytes,
+  );
+}

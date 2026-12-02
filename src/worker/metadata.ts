@@ -78,16 +78,33 @@ export function scanMetadata(bytes: Uint8Array, format: ImageFormat): MetadataSc
 
 function scanJpeg(r: Reader): MetadataScan {
   const result: MetadataScan = { blocks: [], unreadable: [] };
-  let o = 2;
-  while (o < r.bytes.length) {
+  let end = scanJpegImage(r, 0, result);
+  // Phones put more images (MPF) after the first one, each with its own metadata; anything else
+  // after the end, such as the video of a motion photo, is checked by its content.
+  while (end < r.bytes.length) {
+    if (r.bytes[end] === 0xff && r.bytes[end + 1] === 0xd8 && r.bytes[end + 2] === 0xff) {
+      end = scanJpegImage(r, end, result);
+    } else {
+      checkTrailing(r, end, "JPEG", result);
+      break;
+    }
+  }
+  return result;
+}
+
+// Reads the segments of the JPEG image at start up to its EOI, skipping the entropy-coded data
+// after each SOS (APPn segments may come after a scan in progressive files). Returns the offset
+// just past the EOI.
+function scanJpegImage(r: Reader, start: number, result: MetadataScan): number {
+  let o = start + 2;
+  while (true) {
     if (r.u8(o) !== 0xff) throw new UnreadableMetadataError("broken JPEG marker");
     const marker = r.u8(o + 1);
     if (marker === 0xff) {
       o += 1; // fill byte
       continue;
     }
-    // Start of scan or end of image: the metadata segments all come before it.
-    if (marker === 0xda || marker === 0xd9) break;
+    if (marker === 0xd9) return o + 2;
     if ((marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) {
       o += 2;
       continue;
@@ -97,28 +114,55 @@ function scanJpeg(r: Reader): MetadataScan {
     const data = o + 4;
     const dataLength = length - 2;
     r.need(data, dataLength);
-    if (marker === 0xe1) {
-      if (r.startsWithAscii(data, exifHeader)) {
-        result.blocks.push({ kind: "exif", offset: data + 6, length: dataLength - 6 });
-      } else if (r.startsWithAscii(data, xmpNamespace)) {
-        const skip = xmpNamespace.length;
-        result.blocks.push({ kind: "xmp", offset: data + skip, length: dataLength - skip });
-      } else if (r.startsWithAscii(data, xmpExtensionNamespace)) {
-        // Extended XMP: a 32-byte GUID, the full length and the offset, then the XMP text
-        const ns = xmpExtensionNamespace.length;
-        const skip = ns + 32 + 8;
-        if (dataLength < skip) throw new UnreadableMetadataError("broken extended XMP segment");
-        const extended = {
-          guid: r.ascii(data + ns, 32),
-          totalLength: r.u32be(data + ns + 32),
-          offset: r.u32be(data + ns + 32 + 4),
-        };
-        result.blocks.push({ kind: "xmp", offset: data + skip, length: dataLength - skip, extended });
-      }
-    }
+    if (marker === 0xe1) readApp1(r, data, dataLength, result);
     o = data + dataLength;
+    if (marker === 0xda) o = skipEntropyCodedData(r, o);
   }
-  return result;
+}
+
+// In entropy-coded data, 0xFF is followed only by 0x00 (stuffing) or a restart marker, so the
+// next other 0xFF xx is the next marker.
+function skipEntropyCodedData(r: Reader, from: number): number {
+  let o = from;
+  while (true) {
+    const ff = r.bytes.indexOf(0xff, o);
+    if (ff < 0 || ff + 1 >= r.bytes.length) throw new UnreadableMetadataError("JPEG without an end");
+    const next = r.bytes[ff + 1];
+    if (next === 0x00 || (next >= 0xd0 && next <= 0xd7)) {
+      o = ff + 2;
+    } else {
+      return ff;
+    }
+  }
+}
+
+function readApp1(r: Reader, data: number, dataLength: number, result: MetadataScan) {
+  if (r.startsWithAscii(data, exifHeader)) {
+    result.blocks.push({ kind: "exif", offset: data + 6, length: dataLength - 6 });
+  } else if (r.startsWithAscii(data, xmpNamespace)) {
+    const skip = xmpNamespace.length;
+    result.blocks.push({ kind: "xmp", offset: data + skip, length: dataLength - skip });
+  } else if (r.startsWithAscii(data, xmpExtensionNamespace)) {
+    // Extended XMP: a 32-byte GUID, the full length and the offset, then the XMP text
+    const ns = xmpExtensionNamespace.length;
+    const skip = ns + 32 + 8;
+    if (dataLength < skip) throw new UnreadableMetadataError("broken extended XMP segment");
+    const extended = {
+      guid: r.ascii(data + ns, 32),
+      totalLength: r.u32be(data + ns + 32),
+      offset: r.u32be(data + ns + 32 + 4),
+    };
+    result.blocks.push({ kind: "xmp", offset: data + skip, length: dataLength - skip, extended });
+  }
+}
+
+// Data after the end of the image is not read as metadata. If it looks like it carries some (a
+// video, Exif, XMP, location names), the file is refused rather than published with it.
+function checkTrailing(r: Reader, from: number, label: string, result: MetadataScan) {
+  const rest = new TextDecoder("latin1").decode(r.bytes.subarray(from)).replace(/\0/g, "");
+  if (/ftyp|Exif|ns\.adobe\.com|gps|latitude|longitude|\u00a9xyz/i.test(rest)) {
+    result.unreadable.push(`data after the end of the ${label} image`);
+  }
 }
 
 function scanPng(r: Reader): MetadataScan {
@@ -162,6 +206,7 @@ function scanPng(r: Reader): MetadataScan {
         result.unreadable.push(`${keyword} in a PNG ${type} chunk`);
       }
     } else if (type === "IEND") {
+      checkTrailing(r, data + length + 4, "PNG", result);
       break;
     }
     o = data + length + 4;
@@ -187,6 +232,7 @@ function scanWebp(r: Reader): MetadataScan {
     }
     o = data + length + (length % 2);
   }
+  checkTrailing(r, end, "WebP", result);
   return result;
 }
 
@@ -234,12 +280,15 @@ function scanIsoBmff(r: Reader): MetadataScan {
   return result;
 }
 
-// Whether XMP text names a GPS property (GPSLatitude and the like), with or without a prefix.
-// XML does not allow character references in names, so the name is always spelled out; NULs are
-// dropped first so UTF-16 and UTF-32 text matches too.
+// Names of XMP properties that may hold a location: GPSLatitude, DJI's GpsLatitude, or a plain
+// Latitude in a vendor schema. Matching more than needed only removes more metadata.
+export const locationName = /gps|latitude|longitude/i;
+
+// Whether XMP text may name a location property. XML does not allow character references in
+// names, so a name is always spelled out; NULs are dropped first so UTF-16 and UTF-32 match too.
 export function xmpTextHasGps(bytes: Uint8Array): boolean {
   const text = new TextDecoder("latin1").decode(bytes).replace(/\0/g, "");
-  return /GPS[A-Z][A-Za-z]/.test(text);
+  return locationName.test(text);
 }
 
 // Joins the chunks of one extended XMP, refusing chunks that disagree on the full length, leave
