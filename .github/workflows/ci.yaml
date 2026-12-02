@@ -42,20 +42,17 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-    # The deployment's values are variables of this environment and its Cloudflare credentials
-    # are secrets of it, readable only from main.
+    # The deployment's values come from this environment, readable only from main. Values that
+    # tie the deployment to its owner (the admin host, the Access team and audience, the database
+    # id) are secrets, so the logs mask them; the rest are variables.
     environment:
       name: production
     env:
       WORKER_NAME: ${{ vars.WORKER_NAME }}
-      ADMIN_HOST: ${{ vars.ADMIN_HOST }}
       D1_DATABASE_NAME: ${{ vars.D1_DATABASE_NAME }}
-      D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
       R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
       APP_NAME: ${{ vars.APP_NAME }}
       PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
-      ACCESS_TEAM_DOMAIN: ${{ vars.ACCESS_TEAM_DOMAIN }}
-      ACCESS_AUD: ${{ vars.ACCESS_AUD }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,8 +61,14 @@ jobs:
         with:
           version: 2026.9.18
       - run: npm ci
-      # Fails when a variable is missing or PUBLIC_BASE_URL is still the template's placeholder
+      # Fails when a value is missing, PUBLIC_BASE_URL is still the template's placeholder, or
+      # ADMIN_HOST would take over the public domain
       - run: node scripts/render-config.mjs
+        env:
+          ADMIN_HOST: ${{ secrets.ADMIN_HOST }}
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+          ACCESS_TEAM_DOMAIN: ${{ secrets.ACCESS_TEAM_DOMAIN }}
+          ACCESS_AUD: ${{ secrets.ACCESS_AUD }}
       - run: npm run build
       - name: Apply D1 migrations
         run: npx wrangler d1 migrations apply "$D1_DATABASE_NAME" --remote

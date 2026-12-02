@@ -18,7 +18,7 @@ $ npm test
 
 ## Deploying
 
-`wrangler.jsonc` is made from `wrangler.example.jsonc` by `npm run config:render`, which reads these environment variables and refuses to write the config while `PUBLIC_BASE_URL` is a placeholder or Access is unset:
+`wrangler.jsonc` is made from `wrangler.example.jsonc` by `npm run config:render`, which reads these environment variables. It refuses to write the config while a value is missing, `PUBLIC_BASE_URL` is a placeholder, or `ADMIN_HOST` is the public domain or inside it:
 
 | Variable | Example |
 |---|---|
@@ -30,4 +30,4 @@ $ npm test
 | `PUBLIC_BASE_URL` | `https://img.example.com`, the bucket's custom domain |
 | `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` | your team domain and the Access application's AUD tag |
 
-The CI workflow deploys from `main` with these as variables of the `production` environment, and `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as its secrets.
+The CI workflow deploys from `main` in the `production` environment. `ADMIN_HOST`, `D1_DATABASE_ID`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` are secrets of it, so the logs mask them, together with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; the other values are variables.

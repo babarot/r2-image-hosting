@@ -34,13 +34,30 @@ if (url.hostname === "media.example" || url.hostname.endsWith(".example")) {
   process.exit(1);
 }
 if (!/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(env.ACCESS_TEAM_DOMAIN)) {
-  console.error(`ACCESS_TEAM_DOMAIN must be <team>.cloudflareaccess.com: ${env.ACCESS_TEAM_DOMAIN}`);
+  console.error("ACCESS_TEAM_DOMAIN must be <team>.cloudflareaccess.com");
+  process.exit(1);
+}
+
+// The admin host gets the Worker as a custom domain, which replaces whatever the host pointed to.
+// A mistake here would move the public domain, and every embedded image with it, to the Worker.
+const adminHost = env.ADMIN_HOST.toLowerCase();
+const publicHost = url.hostname.toLowerCase();
+if (!/^[a-z0-9.-]+$/.test(adminHost) || adminHost.endsWith(".example")) {
+  console.error("ADMIN_HOST is not a host name of a real domain");
+  process.exit(1);
+}
+if (
+  adminHost === publicHost ||
+  adminHost.endsWith(`.${publicHost}`) ||
+  publicHost.endsWith(`.${adminHost}`)
+) {
+  console.error("ADMIN_HOST must not be the public domain, inside it, or above it");
   process.exit(1);
 }
 
 const config = parse(readFileSync("wrangler.example.jsonc", "utf8"));
 config.name = env.WORKER_NAME;
-config.routes = [{ pattern: env.ADMIN_HOST, custom_domain: true }];
+config.routes = [{ pattern: adminHost, custom_domain: true }];
 config.d1_databases[0].database_name = env.D1_DATABASE_NAME;
 config.d1_databases[0].database_id = env.D1_DATABASE_ID;
 config.r2_buckets[0].bucket_name = env.R2_BUCKET_NAME;
@@ -53,4 +70,5 @@ config.vars = {
 };
 
 writeFileSync("wrangler.jsonc", `${JSON.stringify(config, null, 2)}\n`);
-console.log(`Wrote wrangler.jsonc for ${config.name} (${env.ADMIN_HOST}, ${publicBaseUrl})`);
+// The values are not printed: some of them are kept out of public CI logs.
+console.log(`Wrote wrangler.jsonc for ${config.name}`);
