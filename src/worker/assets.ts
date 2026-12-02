@@ -91,8 +91,13 @@ assets.get("/", async (c) => {
   const cursor = cursorParam ? decodeCursor(cursorParam) : undefined;
   if (cursorParam && !cursor) return c.json({ error: "invalid cursor" }, 400);
 
-  const where = ["status = 'ready'"];
-  const binds: (string | number)[] = [];
+  // status=deleting lists deletions that stopped halfway, so they can be retried
+  const status = c.req.query("status") ?? "ready";
+  if (status !== "ready" && status !== "deleting") {
+    return c.json({ error: "status must be ready or deleting" }, 400);
+  }
+  const where = ["status = ?"];
+  const binds: (string | number)[] = [status];
   if (q) {
     where.push("filename LIKE ? ESCAPE '\\'");
     binds.push(`%${q.replace(/[\\%_]/g, "\\$&")}%`);
@@ -147,8 +152,9 @@ assets.patch("/:id", async (c) => {
   return c.json(toResponse(row, c.env.PUBLIC_BASE_URL));
 });
 
-// Marks the row deleting, removes the object and the cached copy, then the row. A failure leaves
-// the row deleting, and calling DELETE again picks up where it stopped.
+// Marks the row deleting, removes the object and the cached copy, then the row. The row goes
+// only after the cache is purged: until then it stays deleting, listed by status=deleting, so a
+// DELETE after fixing the purge (or setting it up) can still purge the URL and finish.
 assets.delete("/:id", async (c) => {
   const id = c.req.param("id");
   const row = await c.env.DB.prepare("SELECT * FROM assets WHERE id = ?").bind(id).first<AssetRow>();
@@ -163,8 +169,13 @@ assets.delete("/:id", async (c) => {
   } catch (e) {
     return c.json({ error: `the object is deleted but the cache could not be purged: ${String(e)}` }, 502);
   }
+  const url = publicUrl(row, c.env.PUBLIC_BASE_URL);
+  if (cache === "not configured") {
+    // The object is gone from R2, but a copy cached at the edge may still be served.
+    return c.json({ finished: false, cache, url }, 202);
+  }
   await c.env.DB.prepare("DELETE FROM assets WHERE id = ?").bind(id).run();
-  return c.json({ deleted: true, cache });
+  return c.json({ finished: true, cache, url });
 });
 
 assets.post("/", async (c) => {

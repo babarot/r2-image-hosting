@@ -63,6 +63,10 @@ describe("GET /api/assets", () => {
     expect(body.assets).toEqual([]);
   });
 
+  it("refuses an unknown status", async () => {
+    expect((await request("/api/assets?status=gone")).status).toBe(400);
+  });
+
   it("refuses a broken cursor", async () => {
     expect((await request("/api/assets?cursor=not-a-cursor")).status).toBe(400);
   });
@@ -116,17 +120,24 @@ describe("DELETE /api/assets/:id", () => {
       return "purged";
     });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ deleted: true, cache: "purged" });
+    expect(await res.json()).toEqual({ finished: true, cache: "purged", url: a.url });
     expect(purged).toEqual([a.url]);
     expect(await env.BUCKET.head(new URL(a.url).pathname.slice(1))).toBeNull();
     expect(await env.DB.prepare("SELECT 1 FROM assets WHERE id = ?").bind(a.id).first()).toBeNull();
   });
 
-  it("deletes without purging when the purge is not configured", async () => {
+  it("removes the object but keeps the row until the purge is set up", async () => {
     const a = await upload("a.png");
     const res = await request(`/api/assets/${a.id}`, { method: "DELETE" });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ deleted: true, cache: "not configured" });
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ finished: false, cache: "not configured", url: a.url });
+    expect(await env.BUCKET.head(new URL(a.url).pathname.slice(1))).toBeNull();
+    const stopped = await (await request("/api/assets?status=deleting")).json<{ assets: Asset[] }>();
+    expect(stopped.assets.map((s) => s.id)).toEqual([a.id]);
+    // Once the purge works, deleting again purges the URL and finishes.
+    const retry = await deleteWith(a.id, async () => "purged");
+    expect(retry.status).toBe(200);
+    expect(await env.DB.prepare("SELECT 1 FROM assets WHERE id = ?").bind(a.id).first()).toBeNull();
   });
 
   it("keeps the row as deleting when the purge fails, and finishes on a retry", async () => {
@@ -139,6 +150,9 @@ describe("DELETE /api/assets/:id", () => {
       .bind(a.id)
       .first<{ status: string }>();
     expect(row?.status).toBe("deleting");
+    // The stopped deletion can be found to retry it
+    const stopped = await (await request("/api/assets?status=deleting")).json<{ assets: Asset[] }>();
+    expect(stopped.assets.map((s) => s.id)).toEqual([a.id]);
     const retry = await deleteWith(a.id, async () => "purged");
     expect(retry.status).toBe(200);
   });
