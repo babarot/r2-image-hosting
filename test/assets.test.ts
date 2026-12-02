@@ -141,6 +141,16 @@ describe("POST /api/assets", () => {
     expect((await again.json<Uploaded>()).id).toBe(body.id);
   });
 
+  it("keeps a namespace declaration whose prefix reads like a location name", async () => {
+    const text = '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:gps="http://example.com/gps/" gps:Latitude="35.6"/></rdf:RDF></x:xmpmeta>';
+    const res = await upload(jpegXmpBytes(new TextEncoder().encode(text)));
+    expect(res.status).toBe(201);
+    const body = await res.json<Uploaded>();
+    const stored = new Uint8Array(await (await env.BUCKET.get(new URL(body.url).pathname.slice(1)))!.arrayBuffer());
+    expect(includes(stored, 'xmlns:gps="http://example.com/gps/"')).toBe(true);
+    expect(includes(stored, "35.6")).toBe(false);
+  });
+
   it("keeps base64 data in XMP that happens to read like a GPS name", async () => {
     const data = "AAAAGPSLatitudeAAAA";
     const res = await upload(jpegXmp(false, `<xmpGImg:image>${data}</xmpGImg:image>`));

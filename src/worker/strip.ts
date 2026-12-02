@@ -318,7 +318,9 @@ function gpsAttributes(body: string, base: number, skip: number): [number, numbe
     attr.lastIndex = i;
     const m = attr.exec(body);
     if (!m) throw new UnreadableMetadataError("XMP is not well-formed");
-    if (locationName.test(localName(m[1]))) {
+    // Namespace declarations are kept even when their prefix reads like a location name.
+    const isNamespace = m[1] === "xmlns" || m[1].startsWith("xmlns:");
+    if (!isNamespace && locationName.test(localName(m[1]))) {
       const start = i + (m[0].length - m[0].trimStart().length);
       ranges.push([base - skip + start, base - skip + i + m[0].length]);
     }
