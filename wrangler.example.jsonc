@@ -32,7 +32,12 @@
     // Shown in the admin UI
     "APP_NAME": "r2-image-hosting",
     // The R2 custom domain the public URLs are built on, without a trailing slash
-    "PUBLIC_BASE_URL": "https://media.example"
+    "PUBLIC_BASE_URL": "https://media.example",
+    // The Cloudflare Access team domain (<team>.cloudflareaccess.com) and the Application
+    // Audience (AUD) tag of the application that protects the admin host. The API refuses every
+    // request until both are set.
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": ""
   },
   "observability": {
     "enabled": true

@@ -5,14 +5,15 @@
   "type": "module",
   "scripts": {
     "config": "node scripts/ensure-config.mjs",
-    "types": "npm run config && wrangler types",
-    "dev": "npm run types && vite",
-    "build": "npm run types && tsc -b && vite build",
+    "types": "wrangler types --config wrangler.example.jsonc --strict-vars=false",
+    "dev": "npm run config && npm run types && vite",
+    "build": "npm run config && npm run types && tsc -b && vite build",
     "typecheck": "npm run types && tsc -b",
     "test": "npm run types && vitest run"
   },
   "dependencies": {
     "hono": "^4.13.23",
+    "jose": "^6.2.19",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
