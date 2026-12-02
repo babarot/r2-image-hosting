@@ -8,6 +8,8 @@ import {
   jpegXmp,
   png,
   pngXmp,
+  jpegExtendedXmpForeignChunk,
+  jpegExtendedXmpGap,
   jpegExtendedXmpSplit,
   jpegXmpBytes,
   utf16le,
@@ -103,6 +105,7 @@ describe("POST /api/assets", () => {
     ["XMP without a prefix", jpegXmpBytes(new TextEncoder().encode(xmpDefaultNamespace))],
     ["UTF-16 XMP", jpegXmpBytes(utf16le(xmp(true)))],
     ["JPEG extended XMP split inside a name", jpegExtendedXmpSplit()],
+    ["JPEG extended XMP with another GUID's chunk in between", jpegExtendedXmpForeignChunk()],
   ])("refuses an image with location data in %s", async (_, bytes) => {
     expect((await upload(bytes)).status).toBe(422);
   });
@@ -124,6 +127,7 @@ describe("POST /api/assets", () => {
     ["ImageMagick's raw Exif profile in PNG", png(["zTXt", new Uint8Array([...new TextEncoder().encode("Raw profile type exif"), 0, 0, 120, 156])])],
     ["an Exif item in AVIF", avif(true)],
     ["ImageMagick's Raw profile type APP1 in PNG", png(["tEXt", new Uint8Array([...new TextEncoder().encode("Raw profile type APP1"), 0, 0x30])])],
+    ["JPEG extended XMP chunks with a gap", jpegExtendedXmpGap()],
     ["compressed Exif in a PNG zxIf chunk", png(["zxIf", new Uint8Array([0, 120, 156])])],
   ])("refuses metadata it cannot read: %s", async (_, bytes) => {
     expect((await upload(bytes)).status).toBe(422);

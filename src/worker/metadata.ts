@@ -8,8 +8,9 @@ export type MetadataBlock = {
   kind: "exif" | "xmp";
   offset: number;
   length: number;
-  // For a JPEG extended XMP chunk: where its text belongs in the full extended XMP
-  extendedOffset?: number;
+  // For a JPEG extended XMP chunk: which extended XMP it belongs to, its full length, and where
+  // this chunk's text goes in it
+  extended?: { guid: string; totalLength: number; offset: number };
 };
 
 export type MetadataScan = {
@@ -102,9 +103,15 @@ function scanJpeg(r: Reader): MetadataScan {
         result.blocks.push({ kind: "xmp", offset: data + skip, length: dataLength - skip });
       } else if (r.startsWithAscii(data, xmpExtensionNamespace)) {
         // Extended XMP: a 32-byte GUID, the full length and the offset, then the XMP text
-        const skip = xmpExtensionNamespace.length + 32 + 8;
-        const extendedOffset = r.u32be(data + xmpExtensionNamespace.length + 32 + 4);
-        result.blocks.push({ kind: "xmp", offset: data + skip, length: dataLength - skip, extendedOffset });
+        const ns = xmpExtensionNamespace.length;
+        const skip = ns + 32 + 8;
+        if (dataLength < skip) throw new UnreadableMetadataError("broken extended XMP segment");
+        const extended = {
+          guid: r.ascii(data + ns, 32),
+          totalLength: r.u32be(data + ns + 32),
+          offset: r.u32be(data + ns + 32 + 4),
+        };
+        result.blocks.push({ kind: "xmp", offset: data + skip, length: dataLength - skip, extended });
       }
     }
     o = data + dataLength;
@@ -247,20 +254,38 @@ export function xmpTextHasGps(bytes: Uint8Array): boolean {
 
 function xmpHasGps(bytes: Uint8Array, blocks: MetadataBlock[]): boolean {
   const slice = (b: MetadataBlock) => bytes.subarray(b.offset, b.offset + b.length);
-  if (blocks.some((b) => b.extendedOffset === undefined && xmpTextHasGps(slice(b)))) return true;
-  // A JPEG extended XMP is split over segments; join them in order so a name cut at a segment
-  // boundary is found.
-  const extended = blocks
-    .filter((b) => b.extendedOffset !== undefined)
-    .sort((a, b) => (a.extendedOffset ?? 0) - (b.extendedOffset ?? 0));
-  if (extended.length === 0) return false;
-  const joined = new Uint8Array(extended.reduce((n, b) => n + b.length, 0));
-  let o = 0;
-  for (const b of extended) {
-    joined.set(slice(b), o);
-    o += b.length;
+  if (blocks.some((b) => !b.extended && xmpTextHasGps(slice(b)))) return true;
+  // A JPEG extended XMP is split over segments, and a file may hold the chunks of several. Put
+  // each back together by its GUID, as readers do, so a name cut at a chunk boundary is found
+  // and chunks of another GUID cannot be slipped in between.
+  const byGuid = new Map<string, MetadataBlock[]>();
+  for (const b of blocks) {
+    if (!b.extended) continue;
+    byGuid.set(b.extended.guid, [...(byGuid.get(b.extended.guid) ?? []), b]);
   }
-  return xmpTextHasGps(joined);
+  for (const chunks of byGuid.values()) {
+    if (xmpTextHasGps(joinExtendedXmp(bytes, chunks))) return true;
+  }
+  return false;
+}
+
+// Joins the chunks of one extended XMP, refusing chunks that disagree on the full length, leave
+// a gap or overlap.
+function joinExtendedXmp(bytes: Uint8Array, chunks: MetadataBlock[]): Uint8Array {
+  const total = chunks[0].extended?.totalLength ?? 0;
+  const sorted = [...chunks].sort((a, b) => (a.extended?.offset ?? 0) - (b.extended?.offset ?? 0));
+  const joined = new Uint8Array(total);
+  let next = 0;
+  for (const c of sorted) {
+    const ext = c.extended;
+    if (!ext || ext.totalLength !== total || ext.offset !== next || next + c.length > total) {
+      throw new UnreadableMetadataError("inconsistent extended XMP chunks");
+    }
+    joined.set(bytes.subarray(c.offset, c.offset + c.length), next);
+    next += c.length;
+  }
+  if (next !== total) throw new UnreadableMetadataError("incomplete extended XMP");
+  return joined;
 }
 
 export type LocationCheck = { hasLocation: boolean; unreadable: string[] };

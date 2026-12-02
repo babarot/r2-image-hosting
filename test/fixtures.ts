@@ -133,3 +133,28 @@ export function jpegExtendedXmpSplit(): Uint8Array {
     concat("http://ns.adobe.com/xmp/extension/\0", guid, u32be(text.length), u32be(from), text.subarray(from, to));
   return jpeg(concat("http://ns.adobe.com/xap/1.0/\0", xmp(false)), part(cut, text.length), part(0, cut));
 }
+
+// The GPS name is cut between two chunks of one extended XMP, and a chunk of another GUID sits
+// at the offset between them. Joining all chunks by offset alone would read "GPS_Latitude".
+export function jpegExtendedXmpForeignChunk(): Uint8Array {
+  const text = enc.encode(xmp(true));
+  const cut = new TextDecoder().decode(text).indexOf("GPSLat") + 3;
+  const part = (guid: string, total: number, from: number, bytes: Uint8Array) =>
+    concat("http://ns.adobe.com/xmp/extension/\0", guid, u32be(total), u32be(from), bytes);
+  const a = "A".repeat(32);
+  const b = "B".repeat(32);
+  return jpeg(
+    concat("http://ns.adobe.com/xap/1.0/\0", xmp(false)),
+    part(a, text.length, 0, text.subarray(0, cut)),
+    part(b, cut + 1, cut, enc.encode("_")),
+    part(a, text.length, cut, text.subarray(cut)),
+  );
+}
+
+// Chunks of one extended XMP that leave a gap
+export function jpegExtendedXmpGap(): Uint8Array {
+  const guid = "C".repeat(32);
+  const part = (from: number, s: string) =>
+    concat("http://ns.adobe.com/xmp/extension/\0", guid, u32be(20), u32be(from), s);
+  return jpeg(part(0, "<x:xmp"), part(10, "meta/>"));
+}
