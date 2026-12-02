@@ -108,3 +108,28 @@ export function avif(withExifItem: boolean): Uint8Array {
   const meta = box("meta", concat([0, 0, 0, 0], withExifItem ? "infe....Exif" : "infe....av01"));
   return concat(ftyp, meta);
 }
+
+// GPS written in the default namespace, without a prefix
+export const xmpDefaultNamespace =
+  '<x:xmpmeta xmlns:x="adobe:ns:meta/"><GPSLatitude xmlns="http://ns.adobe.com/exif/1.0/">35,40.5N</GPSLatitude></x:xmpmeta>';
+
+export function utf16le(text: string): Uint8Array {
+  const out = new Uint8Array(text.length * 2);
+  for (let i = 0; i < text.length; i++) out[i * 2] = text.charCodeAt(i);
+  return out;
+}
+
+export function jpegXmpBytes(xmpBytes: Uint8Array): Uint8Array {
+  return jpeg(concat("http://ns.adobe.com/xap/1.0/\0", xmpBytes));
+}
+
+// A JPEG whose extended XMP is split into two segments, cut inside "GPSLatitude", written in
+// reverse order so the reader has to put them back by their offsets.
+export function jpegExtendedXmpSplit(): Uint8Array {
+  const text = enc.encode(xmp(true));
+  const cut = new TextDecoder().decode(text).indexOf("GPSLat") + 3;
+  const guid = "0123456789ABCDEF0123456789ABCDEF";
+  const part = (from: number, to: number) =>
+    concat("http://ns.adobe.com/xmp/extension/\0", guid, u32be(text.length), u32be(from), text.subarray(from, to));
+  return jpeg(concat("http://ns.adobe.com/xap/1.0/\0", xmp(false)), part(cut, text.length), part(0, cut));
+}

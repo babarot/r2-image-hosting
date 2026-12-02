@@ -8,10 +8,14 @@ import {
   jpegXmp,
   png,
   pngXmp,
+  jpegExtendedXmpSplit,
+  jpegXmpBytes,
+  utf16le,
   webpExif,
   xmp,
+  xmpDefaultNamespace,
 } from "./fixtures";
-import { request } from "./helpers";
+import { accessToken, app, request, testEnv } from "./helpers";
 
 beforeEach(async () => {
   await env.DB.batch([
@@ -96,6 +100,9 @@ describe("POST /api/assets", () => {
     ["PNG XMP", pngXmp(true)],
     ["WebP Exif", webpExif(true)],
     ["GIF XMP", gif(xmp(true))],
+    ["XMP without a prefix", jpegXmpBytes(new TextEncoder().encode(xmpDefaultNamespace))],
+    ["UTF-16 XMP", jpegXmpBytes(utf16le(xmp(true)))],
+    ["JPEG extended XMP split inside a name", jpegExtendedXmpSplit()],
   ])("refuses an image with location data in %s", async (_, bytes) => {
     expect((await upload(bytes)).status).toBe(422);
   });
@@ -116,7 +123,40 @@ describe("POST /api/assets", () => {
     ["compressed XMP in PNG", png(["iTXt", new Uint8Array([...new TextEncoder().encode("XML:com.adobe.xmp"), 0, 1, 0, 0, 0, 120, 156])])],
     ["ImageMagick's raw Exif profile in PNG", png(["zTXt", new Uint8Array([...new TextEncoder().encode("Raw profile type exif"), 0, 0, 120, 156])])],
     ["an Exif item in AVIF", avif(true)],
+    ["ImageMagick's Raw profile type APP1 in PNG", png(["tEXt", new Uint8Array([...new TextEncoder().encode("Raw profile type APP1"), 0, 0x30])])],
+    ["compressed Exif in a PNG zxIf chunk", png(["zxIf", new Uint8Array([0, 120, 156])])],
   ])("refuses metadata it cannot read: %s", async (_, bytes) => {
     expect((await upload(bytes)).status).toBe(422);
+  });
+});
+
+describe("when D1 reports an error for an insert it committed", () => {
+  it("keeps the object and answers with the new asset", async () => {
+    // Commit the insert, then throw as if the response had been lost.
+    const db = env.DB;
+    const lossy = {
+      prepare(sql: string) {
+        const stmt = db.prepare(sql);
+        if (!sql.trimStart().startsWith("INSERT")) return stmt;
+        return {
+          bind: (...args: unknown[]) => ({
+            run: async () => {
+              await stmt.bind(...args).run();
+              throw new Error("Network connection lost");
+            },
+          }),
+        };
+      },
+    } as unknown as D1Database;
+    const form = new FormData();
+    form.append("file", new File([png()], "lost.png"));
+    const res = await app.request(
+      "https://admin.example/api/assets",
+      { method: "POST", body: form, headers: { "Cf-Access-Jwt-Assertion": await accessToken() } },
+      { ...testEnv, DB: lossy },
+    );
+    expect(res.status).toBe(201);
+    const body = await res.json<Uploaded>();
+    expect(await env.BUCKET.head(`assets/${body.id}.png`)).not.toBeNull();
   });
 });

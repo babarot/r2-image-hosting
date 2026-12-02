@@ -143,15 +143,21 @@ assets.post("/", async (c) => {
       )
       .run();
   } catch (e) {
-    await c.env.BUCKET.delete(row.object_key);
-    // Another upload of the same image won the race; answer with its row.
-    if (String(e).includes("UNIQUE")) {
-      const winner = await c.env.DB.prepare("SELECT * FROM assets WHERE sha256 = ?")
-        .bind(sha256)
-        .first<AssetRow>();
-      if (winner?.status === "ready") return c.json(toResponse(winner, publicBaseUrl), 200);
+    // The insert may have been committed even though it reported an error (a lost response), so
+    // look before removing the object: deleting it under our own row would publish a broken URL.
+    const current = await c.env.DB.prepare("SELECT * FROM assets WHERE sha256 = ?")
+      .bind(sha256)
+      .first<AssetRow>();
+    if (current?.id === row.id) return c.json(toResponse(current, publicBaseUrl), 201);
+    if (current) {
+      // Another upload of the same image won the race; our object is not referenced.
+      await c.env.BUCKET.delete(row.object_key);
+      if (current.status === "ready") return c.json(toResponse(current, publicBaseUrl), 200);
       return c.json({ error: "the same image is being deleted; try again later" }, 409);
     }
+    // No row at all: the insert did not happen. Leaving the object is harmless (the
+    // reconciliation reports it), so it is removed only as a courtesy.
+    await c.env.BUCKET.delete(row.object_key).catch(() => {});
     throw e;
   }
 

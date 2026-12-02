@@ -4,7 +4,13 @@ import type { ImageFormat } from "./formats";
 // location data cannot slip through a part the parser does not understand.
 export class UnreadableMetadataError extends Error {}
 
-export type MetadataBlock = { kind: "exif" | "xmp"; offset: number; length: number };
+export type MetadataBlock = {
+  kind: "exif" | "xmp";
+  offset: number;
+  length: number;
+  // For a JPEG extended XMP chunk: where its text belongs in the full extended XMP
+  extendedOffset?: number;
+};
 
 export type MetadataScan = {
   blocks: MetadataBlock[];
@@ -97,7 +103,8 @@ function scanJpeg(r: Reader): MetadataScan {
       } else if (r.startsWithAscii(data, xmpExtensionNamespace)) {
         // Extended XMP: a 32-byte GUID, the full length and the offset, then the XMP text
         const skip = xmpExtensionNamespace.length + 32 + 8;
-        result.blocks.push({ kind: "xmp", offset: data + skip, length: dataLength - skip });
+        const extendedOffset = r.u32be(data + xmpExtensionNamespace.length + 32 + 4);
+        result.blocks.push({ kind: "xmp", offset: data + skip, length: dataLength - skip, extendedOffset });
       }
     }
     o = data + dataLength;
@@ -115,13 +122,16 @@ function scanPng(r: Reader): MetadataScan {
     r.need(data, length + 4);
     if (type === "eXIf") {
       result.blocks.push({ kind: "exif", offset: data, length });
+    } else if (type === "zxIf") {
+      result.unreadable.push("compressed Exif in a PNG zxIf chunk");
     } else if (type === "iTXt" || type === "zTXt" || type === "tEXt") {
       const keywordEnd = r.bytes.indexOf(0, data);
       if (keywordEnd < 0 || keywordEnd >= data + length) {
         throw new UnreadableMetadataError(`broken PNG ${type} chunk`);
       }
       const keyword = r.ascii(data, keywordEnd - data);
-      const isMetadata = /xmp|exif/i.test(keyword);
+      // ImageMagick writes Exif, XMP, IPTC and 8BIM as "Raw profile type <name>", APP1 among them
+      const isMetadata = /xmp|exif/i.test(keyword) || keyword.startsWith("Raw profile type");
       if (isMetadata && type === "iTXt" && keyword === "XML:com.adobe.xmp") {
         const compressed = r.u8(keywordEnd + 1) !== 0;
         if (compressed) {
@@ -196,7 +206,8 @@ function scanIsoBmff(r: Reader): MetadataScan {
     const type = r.ascii(o + 4, 4);
     if (size < 8) throw new UnreadableMetadataError("unsupported ISO BMFF box size");
     r.need(o, size);
-    if (type === "meta") {
+    // Any box but the image data may hold metadata (meta at the top, or under moov for avis).
+    if (type !== "mdat") {
       const text = r.ascii(o, size);
       if (text.includes("Exif") || text.includes("application/rdf+xml")) {
         result.unreadable.push("Exif or XMP item in an AVIF file");
@@ -226,20 +237,38 @@ export function exifHasGps(bytes: Uint8Array, block: MetadataBlock): boolean {
   return false;
 }
 
-// Whether XMP text has a GPS property (exif:GPSLatitude and the like, under any prefix).
-export function xmpHasGps(bytes: Uint8Array, block: MetadataBlock): boolean {
-  const text = new TextDecoder("latin1").decode(
-    bytes.subarray(block.offset, block.offset + block.length),
-  );
-  return /:GPS[A-Za-z]/.test(text);
+// Whether XMP text names a GPS property (GPSLatitude and the like), with or without a prefix.
+// XML does not allow character references in names, so the name is always spelled out; NULs are
+// dropped first so UTF-16 and UTF-32 text matches too.
+export function xmpTextHasGps(bytes: Uint8Array): boolean {
+  const text = new TextDecoder("latin1").decode(bytes).replace(/\0/g, "");
+  return /GPS[A-Z][A-Za-z]/.test(text);
+}
+
+function xmpHasGps(bytes: Uint8Array, blocks: MetadataBlock[]): boolean {
+  const slice = (b: MetadataBlock) => bytes.subarray(b.offset, b.offset + b.length);
+  if (blocks.some((b) => b.extendedOffset === undefined && xmpTextHasGps(slice(b)))) return true;
+  // A JPEG extended XMP is split over segments; join them in order so a name cut at a segment
+  // boundary is found.
+  const extended = blocks
+    .filter((b) => b.extendedOffset !== undefined)
+    .sort((a, b) => (a.extendedOffset ?? 0) - (b.extendedOffset ?? 0));
+  if (extended.length === 0) return false;
+  const joined = new Uint8Array(extended.reduce((n, b) => n + b.length, 0));
+  let o = 0;
+  for (const b of extended) {
+    joined.set(slice(b), o);
+    o += b.length;
+  }
+  return xmpTextHasGps(joined);
 }
 
 export type LocationCheck = { hasLocation: boolean; unreadable: string[] };
 
 export function checkLocation(bytes: Uint8Array, format: ImageFormat): LocationCheck {
   const scan = scanMetadata(bytes, format);
-  const hasLocation = scan.blocks.some((b) =>
-    b.kind === "exif" ? exifHasGps(bytes, b) : xmpHasGps(bytes, b),
-  );
+  const hasLocation =
+    scan.blocks.some((b) => b.kind === "exif" && exifHasGps(bytes, b)) ||
+    xmpHasGps(bytes, scan.blocks.filter((b) => b.kind === "xmp"));
   return { hasLocation, unreadable: scan.unreadable };
 }
