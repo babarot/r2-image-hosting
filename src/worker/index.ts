@@ -1,7 +1,3 @@
-import { Hono } from "hono";
+import { createApp } from "./app";
 
-const app = new Hono<{ Bindings: Env }>().basePath("/api");
-
-app.get("/health", (c) => c.json({ ok: true }));
-
-export default app;
+export default createApp();

@@ -6,7 +6,8 @@ export default defineConfig(async () => {
   return {
     plugins: [
       cloudflareTest({
-        wrangler: { configPath: "./wrangler.jsonc" },
+        // The template, not wrangler.jsonc, so the tests do not depend on a deployment's values
+        wrangler: { configPath: "./wrangler.example.jsonc" },
         miniflare: { bindings: { TEST_MIGRATIONS: migrations } },
       }),
     ],
