@@ -37,7 +37,10 @@
     // Audience (AUD) tag of the application that protects the admin host. The API refuses every
     // request until both are set.
     "ACCESS_TEAM_DOMAIN": "",
-    "ACCESS_AUD": ""
+    "ACCESS_AUD": "",
+    // The zone id of the public domain. With the CACHE_PURGE_TOKEN secret (an API token that may
+    // purge that zone's cache), deleting an image also purges it from Cloudflare's cache.
+    "PUBLIC_ZONE_ID": ""
   },
   "observability": {
     "enabled": true

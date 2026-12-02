@@ -1,8 +1,9 @@
 import { Hono } from "hono";
 import { type AccessKeys, accessAuth, type AccessVariables, sameOrigin } from "./access";
-import { assets } from "./assets";
+import { createAssetsRoutes } from "./assets";
+import type { PurgeCache } from "./purge";
 
-export type AppOptions = { accessKeys?: AccessKeys };
+export type AppOptions = { accessKeys?: AccessKeys; purgeCache?: PurgeCache };
 
 export function createApp(options: AppOptions = {}) {
   const app = new Hono<{ Bindings: Env; Variables: AccessVariables }>().basePath("/api");
@@ -11,7 +12,7 @@ export function createApp(options: AppOptions = {}) {
   app.use("*", sameOrigin);
 
   app.get("/health", (c) => c.json({ ok: true }));
-  app.route("/assets", assets);
+  app.route("/assets", createAssetsRoutes({ purgeCache: options.purgeCache }));
 
   return app;
 }

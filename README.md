@@ -29,5 +29,8 @@ $ npm test
 | `APP_NAME` | shown in the admin UI |
 | `PUBLIC_BASE_URL` | `https://img.example.com`, the bucket's custom domain |
 | `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` | your team domain and the Access application's AUD tag |
+| `PUBLIC_ZONE_ID` | optional: the zone id of the public domain |
+
+With `PUBLIC_ZONE_ID` and a Worker secret `CACHE_PURGE_TOKEN` (an API token allowed to purge that zone's cache, set with `wrangler secret put`), deleting an image also purges it from Cloudflare's cache. Without them, deleting works and the response says the cache was not purged.
 
 The CI workflow deploys from `main` in the `production` environment. `ADMIN_HOST`, `D1_DATABASE_ID`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` are secrets of it, so the logs mask them, together with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; the other values are variables.

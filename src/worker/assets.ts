@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { AccessVariables } from "./access";
 import { detectFormat } from "./formats";
+import { type PurgeCache, purgeWithApi } from "./purge";
 import { UnreadableMetadataError } from "./metadata";
 import { removeLocation } from "./strip";
 
@@ -36,19 +37,135 @@ function altText(filename: string): string {
   return filename.replace(/\.[^.]+$/, "").replace(/[[\]\\]/g, "\\$&");
 }
 
+function publicUrl(row: AssetRow, publicBaseUrl: string): string {
+  return `${publicBaseUrl}/${row.object_key}`;
+}
+
 function toResponse(row: AssetRow, publicBaseUrl: string) {
-  const url = `${publicBaseUrl}/${row.object_key}`;
+  const url = publicUrl(row, publicBaseUrl);
   return {
     id: row.id,
     filename: row.filename,
     contentType: row.content_type,
     sizeBytes: row.size_bytes,
+    createdAt: row.created_at,
     url,
     markdown: `![${altText(row.filename)}](${url})`,
   };
 }
 
-export const assets = new Hono<{ Bindings: Env; Variables: AccessVariables }>();
+const defaultPageSize = 50;
+const maxPageSize = 100;
+
+// A cursor is the position of the last asset of a page in the listing order.
+function encodeCursor(row: AssetRow): string {
+  return btoa(JSON.stringify([row.created_at, row.id]))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+function decodeCursor(cursor: string): [string, string] | undefined {
+  try {
+    const json = atob(cursor.replace(/-/g, "+").replace(/_/g, "/"));
+    const value = JSON.parse(json);
+    if (Array.isArray(value) && value.length === 2 && value.every((v) => typeof v === "string")) {
+      return [value[0], value[1]];
+    }
+  } catch {}
+  return undefined;
+}
+
+export type AssetsOptions = { purgeCache?: PurgeCache };
+
+export function createAssetsRoutes(options: AssetsOptions = {}) {
+const purgeCache = options.purgeCache ?? purgeWithApi;
+const assets = new Hono<{ Bindings: Env; Variables: AccessVariables }>();
+
+// Newest first, filtered by a part of the file name, a page at a time.
+assets.get("/", async (c) => {
+  const q = c.req.query("q") ?? "";
+  const limitParam = Number(c.req.query("limit") ?? defaultPageSize);
+  const limit = Number.isInteger(limitParam) ? Math.min(Math.max(limitParam, 1), maxPageSize) : defaultPageSize;
+  const cursorParam = c.req.query("cursor");
+  const cursor = cursorParam ? decodeCursor(cursorParam) : undefined;
+  if (cursorParam && !cursor) return c.json({ error: "invalid cursor" }, 400);
+
+  const where = ["status = 'ready'"];
+  const binds: (string | number)[] = [];
+  if (q) {
+    where.push("filename LIKE ? ESCAPE '\\'");
+    binds.push(`%${q.replace(/[\\%_]/g, "\\$&")}%`);
+  }
+  if (cursor) {
+    where.push("(created_at, id) < (?, ?)");
+    binds.push(cursor[0], cursor[1]);
+  }
+  const { results } = await c.env.DB.prepare(
+    `SELECT * FROM assets WHERE ${where.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT ?`,
+  )
+    .bind(...binds, limit + 1)
+    .all<AssetRow>();
+  const page = results.slice(0, limit);
+  return c.json({
+    assets: page.map((row) => toResponse(row, c.env.PUBLIC_BASE_URL)),
+    nextCursor: results.length > limit ? encodeCursor(page[page.length - 1]) : null,
+  });
+});
+
+async function findReady(env: Env, id: string): Promise<AssetRow | null> {
+  return env.DB.prepare("SELECT * FROM assets WHERE id = ? AND status = 'ready'").bind(id).first<AssetRow>();
+}
+
+assets.get("/:id", async (c) => {
+  const row = await findReady(c.env, c.req.param("id"));
+  if (!row) return c.json({ error: "not found" }, 404);
+  return c.json(toResponse(row, c.env.PUBLIC_BASE_URL));
+});
+
+// Only the display name changes; the public URL stays as it is.
+assets.patch("/:id", async (c) => {
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "send a JSON object" }, 400);
+  }
+  const filename = (body as { filename?: unknown } | null)?.filename;
+  if (typeof filename !== "string" || filename.trim() === "") {
+    return c.json({ error: "filename must be a non-empty string" }, 400);
+  }
+  const id = c.req.param("id");
+  const result = await c.env.DB.prepare(
+    "UPDATE assets SET filename = ? WHERE id = ? AND status = 'ready'",
+  )
+    .bind(cleanFilename(filename), id)
+    .run();
+  if (result.meta.changes === 0) return c.json({ error: "not found" }, 404);
+  const row = await findReady(c.env, id);
+  if (!row) return c.json({ error: "not found" }, 404);
+  return c.json(toResponse(row, c.env.PUBLIC_BASE_URL));
+});
+
+// Marks the row deleting, removes the object and the cached copy, then the row. A failure leaves
+// the row deleting, and calling DELETE again picks up where it stopped.
+assets.delete("/:id", async (c) => {
+  const id = c.req.param("id");
+  const row = await c.env.DB.prepare("SELECT * FROM assets WHERE id = ?").bind(id).first<AssetRow>();
+  if (!row) return c.json({ error: "not found" }, 404);
+  if (row.status === "ready") {
+    await c.env.DB.prepare("UPDATE assets SET status = 'deleting' WHERE id = ?").bind(id).run();
+  }
+  await c.env.BUCKET.delete(row.object_key);
+  let cache: "purged" | "not configured";
+  try {
+    cache = await purgeCache(c.env, publicUrl(row, c.env.PUBLIC_BASE_URL));
+  } catch (e) {
+    return c.json({ error: `the object is deleted but the cache could not be purged: ${String(e)}` }, 502);
+  }
+  await c.env.DB.prepare("DELETE FROM assets WHERE id = ?").bind(id).run();
+  return c.json({ deleted: true, cache });
+});
 
 assets.post("/", async (c) => {
   const declared = Number(c.req.header("Content-Length") ?? "0");
@@ -158,3 +275,6 @@ assets.post("/", async (c) => {
 
   return c.json(toResponse(row, publicBaseUrl), 201);
 });
+
+return assets;
+}

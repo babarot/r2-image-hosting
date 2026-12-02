@@ -77,6 +77,8 @@ config.vars = {
   PUBLIC_BASE_URL: publicBaseUrl,
   ACCESS_TEAM_DOMAIN: env.ACCESS_TEAM_DOMAIN,
   ACCESS_AUD: env.ACCESS_AUD,
+  // Optional: with it and the CACHE_PURGE_TOKEN Worker secret, deleting purges the cache
+  PUBLIC_ZONE_ID: env.PUBLIC_ZONE_ID ?? "",
 };
 
 writeFileSync("wrangler.jsonc", `${JSON.stringify(config, null, 2)}\n`);

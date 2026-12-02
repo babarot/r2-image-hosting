@@ -7,7 +7,8 @@ export const audience = "test-audience";
 
 const { publicKey, privateKey } = await generateKeyPair("RS256");
 const jwk = { ...(await exportJWK(publicKey)), kid: "test-key", alg: "RS256" };
-const keys = createLocalJWKSet({ keys: [jwk] });
+export const testAccessKeys = () => createLocalJWKSet({ keys: [jwk] });
+const keys = testAccessKeys();
 
 export const testEnv: Env = { ...env, ACCESS_TEAM_DOMAIN: teamDomain, ACCESS_AUD: audience };
 

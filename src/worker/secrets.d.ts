@@ -1,0 +1,13 @@
+// Secrets set with `wrangler secret put`; they are not in wrangler.jsonc, so `wrangler types`
+// does not know them. Both Env interfaces it generates get them.
+interface WorkerSecrets {
+  // An API token that may purge the cache of the public domain's zone. Optional: without it,
+  // deleting an image does not purge the cache.
+  CACHE_PURGE_TOKEN?: string;
+}
+
+interface Env extends WorkerSecrets {}
+
+declare namespace Cloudflare {
+  interface Env extends WorkerSecrets {}
+}
