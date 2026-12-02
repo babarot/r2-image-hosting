@@ -208,7 +208,7 @@ function scanIsoBmff(r: Reader): MetadataScan {
     r.need(o, size);
     // Any box but the image data may hold metadata (meta at the top, or under moov for avis).
     if (type !== "mdat") {
-      const text = r.ascii(o, size);
+      const text = new TextDecoder("latin1").decode(r.bytes.subarray(o, o + size));
       if (text.includes("Exif") || text.includes("application/rdf+xml")) {
         result.unreadable.push("Exif or XMP item in an AVIF file");
       }

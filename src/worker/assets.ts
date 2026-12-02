@@ -155,9 +155,8 @@ assets.post("/", async (c) => {
       if (current.status === "ready") return c.json(toResponse(current, publicBaseUrl), 200);
       return c.json({ error: "the same image is being deleted; try again later" }, 409);
     }
-    // No row at all: the insert did not happen. Leaving the object is harmless (the
-    // reconciliation reports it), so it is removed only as a courtesy.
-    await c.env.BUCKET.delete(row.object_key).catch(() => {});
+    // No row: the insert probably did not happen, but it could still be committed late. The
+    // object is left for the reconciliation to report rather than risk a row without it.
     throw e;
   }
 
