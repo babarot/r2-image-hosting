@@ -1,0 +1,40 @@
+// Copy this file to wrangler.jsonc (npm run config does it) and fill in the values of your
+// deployment. wrangler.jsonc is not committed, since every deployment has its own.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "r2-image-hosting",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-25",
+  // The admin UI and API are reached only through the host Cloudflare Access protects, so the
+  // workers.dev and preview URLs stay off.
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "r2-image-hosting-db",
+      // The id that `wrangler d1 create` prints. Local development and tests do not need it.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "BUCKET",
+      "bucket_name": "r2-image-hosting-assets"
+    }
+  ],
+  "vars": {
+    // Shown in the admin UI
+    "APP_NAME": "r2-image-hosting",
+    // The R2 custom domain the public URLs are built on, without a trailing slash
+    "PUBLIC_BASE_URL": "https://media.example"
+  },
+  "observability": {
+    "enabled": true
+  }
+}
