@@ -273,6 +273,8 @@ function xmpHasGps(bytes: Uint8Array, blocks: MetadataBlock[]): boolean {
 // a gap or overlap.
 function joinExtendedXmp(bytes: Uint8Array, chunks: MetadataBlock[]): Uint8Array {
   const total = chunks[0].extended?.totalLength ?? 0;
+  // The chunks are all in this file, so the full length cannot exceed it.
+  if (total > bytes.length) throw new UnreadableMetadataError("extended XMP longer than the file");
   const sorted = [...chunks].sort((a, b) => (a.extended?.offset ?? 0) - (b.extended?.offset ?? 0));
   const joined = new Uint8Array(total);
   let next = 0;
