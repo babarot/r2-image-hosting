@@ -41,13 +41,13 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .brand::before { content: ""; width: 22px; height: 22px; border-radius: 6px; background: var(--fg); -webkit-mask: radial-gradient(circle at 70% 30%, transparent 4px, #000 4.5px); mask: radial-gradient(circle at 70% 30%, transparent 4px, #000 4.5px); }
 .top-actions { display: flex; align-items: center; gap: 12px; }
 
-.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid var(--line); background: transparent; padding: 5px 11px; border-radius: 6px; font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid var(--line); background: transparent; padding: 5px 13px; border-radius: 999px; font-size: 12.5px; font-weight: 500; white-space: nowrap; }
 .btn:hover { border-color: var(--fg); background: var(--surface); }
 .btn.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
 .btn.primary:hover { opacity: 0.88; background: var(--accent); }
 .btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
 .btn.copied, .btn.copied:hover { background: var(--ok); border-color: var(--ok); color: #fff; opacity: 1; }
-.btn.icon { padding: 4px 8px; }
+.btn.icon { padding: 4px 10px; }
 .btn:disabled { opacity: 0.5; cursor: default; }
 
 .section-head { display: flex; align-items: center; justify-content: space-between; margin: 24px 0 10px; }
@@ -55,13 +55,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .count { color: var(--muted); font-size: 12px; }
 
 .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-.search { flex: 1; min-width: 200px; border: 1px solid var(--line); color: var(--fg); padding: 8px 12px 8px 34px; border-radius: 6px; font: inherit; font-size: 13px; background: var(--surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23888' stroke-width='2'%3E%3Ccircle cx='7' cy='7' r='5'/%3E%3Cpath d='m11 11 3.5 3.5'/%3E%3C/svg%3E") no-repeat 11px 50%; }
+.search { flex: 1; min-width: 200px; border: 1px solid var(--line); color: var(--fg); padding: 8px 14px 8px 36px; border-radius: 999px; font: inherit; font-size: 13px; background: var(--surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23888' stroke-width='2'%3E%3Ccircle cx='7' cy='7' r='5'/%3E%3Cpath d='m11 11 3.5 3.5'/%3E%3C/svg%3E") no-repeat 13px 50%; }
 .search:focus { outline: none; border-color: var(--fg); }
-.copyfmt { display: flex; align-items: center; gap: 8px; }
-.copyfmt .label { font-size: 12px; color: var(--muted); }
-.tabs { display: inline-flex; gap: 2px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 2px; }
-.tabs button { border: 0; background: transparent; padding: 3px 10px; border-radius: 4px; font-size: 12px; color: var(--muted); }
-.tabs button[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin-top: 12px; }
 .card { border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); display: flex; flex-direction: column; }
@@ -80,9 +75,11 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .menu button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 7px 10px; border-radius: 5px; font-size: 13px; }
 .menu button:hover, .menu button:focus-visible { background: var(--surface); outline: none; }
 .menu .danger { color: var(--danger); }
+.menu .label { padding: 6px 10px 2px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.menu .check { display: inline-block; width: 16px; color: var(--muted); }
 .menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
 
-.more { display: block; margin: 18px auto 0; }
+.more { text-align: center; color: var(--muted); font-size: 12px; padding: 18px 0; min-height: 1px; }
 .empty { color: var(--muted); text-align: center; padding: 34px 0; font-size: 13px; }
 .empty-drop { margin-top: 12px; border: 1px dashed var(--line); border-radius: var(--radius); padding: 70px 16px; text-align: center; color: var(--muted); }
 .empty-drop .title { color: var(--fg); font-size: 16px; font-weight: 600; margin: 10px 0 4px; }
@@ -130,5 +127,4 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 @media (max-width: 640px) {
   .page { padding: 16px 12px 80px; }
-  .copyfmt .label { display: none; }
 }

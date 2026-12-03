@@ -50,6 +50,8 @@ export function App() {
   const [sessionExpired, setSessionExpired] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const requestId = useRef(0);
+  const sentinel = useRef<HTMLDivElement>(null);
+  const loadingMore = useRef(false);
 
   const toast = useCallback((text: string, kind: Toast["kind"] = "ok") => {
     const id = Date.now() + Math.random();
@@ -105,19 +107,35 @@ export function App() {
     return () => clearTimeout(timer);
   }, [reload]);
 
-  const loadMore = async () => {
-    if (!nextCursor) return;
+  const loadMore = useCallback(async () => {
+    if (!nextCursor || loadingMore.current) return;
+    loadingMore.current = true;
+    const id = requestId.current;
     setLoading(true);
     try {
       const page = await listAssets({ q: query, cursor: nextCursor, limit: pageSize });
+      // A new search started meanwhile; its first page replaces the list.
+      if (id !== requestId.current) return;
       setAssets((list) => [...list, ...page.assets]);
       setNextCursor(page.nextCursor);
     } catch (e) {
       handleError(e);
     } finally {
-      setLoading(false);
+      loadingMore.current = false;
+      if (id === requestId.current) setLoading(false);
     }
-  };
+  }, [nextCursor, query, handleError]);
+
+  // Loads the next page when the end of the list comes near the bottom of the screen.
+  useEffect(() => {
+    const target = sentinel.current;
+    if (!target || !nextCursor) return;
+    const observer = new IntersectionObserver((entries) => entries[0]?.isIntersecting && loadMore(), {
+      rootMargin: "600px 0px",
+    });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [nextCursor, loadMore]);
 
   const upload = useCallback(
     (files: File[]) => {
@@ -302,16 +320,6 @@ export function App() {
             value={query}
             onChange={(e) => setQuery(e.currentTarget.value)}
           />
-          <div className="copyfmt">
-            <span className="label">Copy as</span>
-            <div className="tabs" role="group" aria-label="Copy as">
-              {copyFormats.map((f) => (
-                <button key={f.id} type="button" aria-pressed={f.id === format} onClick={() => setFormat(f.id)}>
-                  {f.label}
-                </button>
-              ))}
-            </div>
-          </div>
         </div>
 
         {loading && assets.length === 0 ? (
@@ -342,17 +350,20 @@ export function App() {
                 key={a.id}
                 asset={a}
                 format={format}
-                onCopied={() => {}}
+                onFormat={(f) => {
+                  setFormat(f);
+                  toast(`Copied as ${copyFormats.find((c) => c.id === f)?.label}. New copies use this format.`);
+                }}
                 onRename={rename}
                 onDelete={(asset) => setDeleting({ asset, retry: false })}
               />
             ))}
           </div>
         )}
-        {nextCursor && (
-          <button type="button" className="btn more" onClick={loadMore} disabled={loading}>
-            {loading ? "Loading…" : "Load more"}
-          </button>
+        {nextCursor && assets.length > 0 && (
+          <div className="more" ref={sentinel} aria-live="polite">
+            {loading ? "Loading…" : ""}
+          </div>
         )}
       </div>
 

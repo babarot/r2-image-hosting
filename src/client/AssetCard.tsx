@@ -1,17 +1,27 @@
 import { useEffect, useRef, useState } from "react";
 import type { Asset } from "./api";
-import { type CopyFormat, formatAgo, formatAsset, formatDate, formatKind, formatLabel, formatSize } from "./format";
+import {
+  type CopyFormat,
+  copyFormats,
+  formatAgo,
+  formatAsset,
+  formatDate,
+  formatKind,
+  formatLabel,
+  formatSize,
+} from "./format";
 import { CopyButton } from "./CopyButton";
 
 type Props = {
   asset: Asset;
   format: CopyFormat;
-  onCopied: (what: string) => void;
+  // Copying from the menu also makes that format the default of every copy button.
+  onFormat: (format: CopyFormat) => void;
   onRename: (asset: Asset, filename: string) => Promise<void>;
   onDelete: (asset: Asset) => void;
 };
 
-export function AssetCard({ asset, format, onCopied, onRename, onDelete }: Props) {
+export function AssetCard({ asset, format, onFormat, onRename, onDelete }: Props) {
   const [renaming, setRenaming] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLSpanElement>(null);
@@ -79,7 +89,6 @@ export function AssetCard({ asset, format, onCopied, onRename, onDelete }: Props
             className="btn primary copy"
             text={formatAsset(asset, format)}
             label={`Copy ${formatLabel(format)}`}
-            onCopied={() => onCopied(formatLabel(format))}
           />
           <span className="menu-wrap" ref={menuRef}>
             <button
@@ -94,16 +103,23 @@ export function AssetCard({ asset, format, onCopied, onRename, onDelete }: Props
             </button>
             {menuOpen && (
               <div className="menu" role="menu">
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    navigator.clipboard.writeText(asset.url).then(() => onCopied("URL"));
-                    setMenuOpen(false);
-                  }}
-                >
-                  Copy URL
-                </button>
+                <div className="label">Copy as</div>
+                {copyFormats.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={f.id === format}
+                    onClick={() => {
+                      navigator.clipboard.writeText(formatAsset(asset, f.id)).then(() => onFormat(f.id));
+                      setMenuOpen(false);
+                    }}
+                  >
+                    <span className="check">{f.id === format ? "✓" : ""}</span>
+                    {f.label}
+                  </button>
+                ))}
+                <hr />
                 <button
                   type="button"
                   role="menuitem"
