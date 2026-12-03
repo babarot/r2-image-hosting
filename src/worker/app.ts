@@ -12,6 +12,8 @@ export function createApp(options: AppOptions = {}) {
   app.use("*", sameOrigin);
 
   app.get("/health", (c) => c.json({ ok: true }));
+  // What the admin UI needs to know about this deployment
+  app.get("/config", (c) => c.json({ appName: c.env.APP_NAME, publicBaseUrl: c.env.PUBLIC_BASE_URL }));
   app.route("/assets", createAssetsRoutes({ purgeCache: options.purgeCache }));
 
   return app;

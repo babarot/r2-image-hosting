@@ -124,7 +124,8 @@ describe("POST /api/assets", () => {
   ])("removes location data in %s and stores the rest", async (_, bytes) => {
     const res = await upload(bytes);
     expect(res.status).toBe(201);
-    const body = await res.json<Uploaded>();
+    const body = await res.json<Uploaded & { locationRemoved: boolean }>();
+    expect(body.locationRemoved).toBe(true);
     const key = new URL(body.url).pathname.slice(1);
     const stored = new Uint8Array(await (await env.BUCKET.get(key))!.arrayBuffer());
     expect(stored.length).toBe(bytes.length);
@@ -171,7 +172,8 @@ describe("POST /api/assets", () => {
   ])("stores an image without location data unchanged in %s", async (_, bytes) => {
     const res = await upload(bytes);
     expect(res.status).toBe(201);
-    const body = await res.json<Uploaded>();
+    const body = await res.json<Uploaded & { locationRemoved: boolean }>();
+    expect(body.locationRemoved).toBe(false);
     const stored = new Uint8Array(await (await env.BUCKET.get(new URL(body.url).pathname.slice(1)))!.arrayBuffer());
     expect(stored).toEqual(bytes);
   });

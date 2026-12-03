@@ -209,8 +209,9 @@ assets.post("/", async (c) => {
   // Location data is removed before the image is stored; the SHA-256 is of the stored bytes. An
   // image whose location data cannot be removed with certainty is refused, never published.
   let bytes: Uint8Array;
+  let locationRemoved: boolean;
   try {
-    bytes = removeLocation(original, format.format);
+    ({ bytes, removed: locationRemoved } = removeLocation(original, format.format));
   } catch (e) {
     if (e instanceof UnreadableMetadataError) {
       return c.json({ error: `the image's location data cannot be removed: ${e.message}` }, 422);
@@ -284,7 +285,8 @@ assets.post("/", async (c) => {
     throw e;
   }
 
-  return c.json(toResponse(row, publicBaseUrl), 201);
+  // locationRemoved tells the uploader that location data was found and taken out.
+  return c.json({ ...toResponse(row, publicBaseUrl), locationRemoved }, 201);
 });
 
 return assets;

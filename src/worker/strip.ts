@@ -12,7 +12,10 @@ import {
 // Removes location data from an image without changing its length, so no offset in the file
 // moves. Returns a copy; the input is left as it was. Throws UnreadableMetadataError when the
 // location data cannot be removed with certainty, and the image must not be published then.
-export function removeLocation(input: Uint8Array, format: ImageFormat): Uint8Array {
+export function removeLocation(
+  input: Uint8Array,
+  format: ImageFormat,
+): { bytes: Uint8Array; removed: boolean } {
   const bytes = new Uint8Array(input);
   const scan = scanMetadata(bytes, format);
   if (scan.unreadable.length > 0) {
@@ -20,11 +23,13 @@ export function removeLocation(input: Uint8Array, format: ImageFormat): Uint8Arr
   }
 
   const edited = new Set<number>();
+  let removed = false;
   for (const block of scan.blocks) {
     if (block.kind === "exif") assertGpsOnlyInIfd0(bytes, block);
   }
   for (const block of scan.blocks) {
     if (block.kind === "exif" && removeExifGps(bytes, block)) {
+      removed = true;
       if (block.pngChunk !== undefined) edited.add(block.pngChunk);
     }
   }
@@ -34,17 +39,18 @@ export function removeLocation(input: Uint8Array, format: ImageFormat): Uint8Arr
     const text = bytes.subarray(block.offset, block.offset + block.length);
     const ranges = xmlGpsRanges(text);
     for (const [from, to] of ranges) text.fill(0x20, from, to);
+    if (ranges.length > 0) removed = true;
     if (ranges.length > 0 && block.pngChunk !== undefined) edited.add(block.pngChunk);
   }
   for (const chunks of groupExtended(xmpBlocks)) {
-    removeExtendedXmpGps(bytes, chunks);
+    if (removeExtendedXmpGps(bytes, chunks)) removed = true;
   }
 
   for (const chunk of edited) updatePngCrc(bytes, chunk);
 
   // Check the result the way the upload check does, so a case the removal missed is refused.
   assertNoLocation(bytes, format);
-  return bytes;
+  return { bytes, removed };
 }
 
 function assertNoLocation(bytes: Uint8Array, format: ImageFormat) {
@@ -68,9 +74,10 @@ function groupExtended(blocks: MetadataBlock[]): MetadataBlock[][] {
 }
 
 // Finds the GPS ranges on the joined extended XMP and blanks them in the chunks they fall in.
-function removeExtendedXmpGps(bytes: Uint8Array, chunks: MetadataBlock[]) {
+function removeExtendedXmpGps(bytes: Uint8Array, chunks: MetadataBlock[]): boolean {
   const joined = joinExtendedXmp(bytes, chunks);
-  for (const [from, to] of xmlGpsRanges(joined)) {
+  const ranges = xmlGpsRanges(joined);
+  for (const [from, to] of ranges) {
     for (const c of chunks) {
       const start = c.extended?.offset ?? 0;
       const lo = Math.max(from, start);
@@ -78,6 +85,7 @@ function removeExtendedXmpGps(bytes: Uint8Array, chunks: MetadataBlock[]) {
       if (lo < hi) bytes.fill(0x20, c.offset + (lo - start), c.offset + (hi - start));
     }
   }
+  return ranges.length > 0;
 }
 
 function updatePngCrc(bytes: Uint8Array, chunk: number) {
