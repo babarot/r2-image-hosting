@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { UploadResult } from "./api";
 import { CopyButton } from "./CopyButton";
-import { type CopyFormat, formatAsset, formatKind, formatLabel, formatSize } from "./format";
+import { type CopyFormat, formatAsset, formatKind, formatSize } from "./format";
 
 export type Upload = {
   key: string;
@@ -89,7 +89,8 @@ export function UploadPanel({ uploads, format, onClear }: Props) {
             </div>
             <div>
               {u.state === "done" && u.result && (
-                <CopyButton className="btn primary" text={formatAsset(u.result, format)} label={`Copy ${formatLabel(format)}`} />
+                // The text it copies is shown next to it, so the short label is enough in the narrow panel
+                <CopyButton className="btn primary" text={formatAsset(u.result, format)} label="Copy" />
               )}
             </div>
           </div>
