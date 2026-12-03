@@ -33,6 +33,7 @@ async function uploadTo(token: string, bytes = png(), headers: HeadersInit = {})
 beforeEach(async () => {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM upload_tickets"),
+    env.DB.prepare("DELETE FROM mcp_clients"),
     env.DB.prepare("DELETE FROM assets"),
   ]);
 });
@@ -158,6 +159,22 @@ describe("hosts", () => {
   it("refuses /authorize without an Access token, before touching OAuth state", async () => {
     const res = await call(`https://${mcpHost}/authorize?response_type=code&client_id=https://claude.ai/oauth/mcp-oauth-client-metadata`);
     expect(res.status).toBe(401);
+    expect(await env.OAUTH_KV.list()).toMatchObject({ keys: [] });
+  });
+
+  it("answers the token endpoint only for authorized clients, without client assertions", async () => {
+    const token = (body: Record<string, string>, headers: HeadersInit = {}) =>
+      call(`https://${mcpHost}/token`, { method: "POST", body: new URLSearchParams(body), headers });
+    const evil = "https://evil.example/client.json";
+    expect((await token({ grant_type: "refresh_token", refresh_token: "x", client_id: evil })).status).toBe(401);
+    expect((await token({ grant_type: "refresh_token", refresh_token: "x" })).status).toBe(401);
+    expect((await token({ grant_type: "refresh_token", refresh_token: "x" }, { Authorization: "Basic eDp5" })).status).toBe(401);
+
+    const known = "https://claude.ai/oauth/mcp-oauth-client-metadata";
+    await env.DB.prepare("INSERT INTO mcp_clients (client_id, authorized_at) VALUES (?, ?)").bind(known, "2026-12-03T00:00:00Z").run();
+    expect(
+      (await token({ grant_type: "refresh_token", refresh_token: "x", client_id: known, client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer", client_assertion: "a.b.c" })).status,
+    ).toBe(401);
     expect(await env.OAUTH_KV.list()).toMatchObject({ keys: [] });
   });
 

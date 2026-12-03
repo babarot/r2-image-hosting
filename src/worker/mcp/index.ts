@@ -52,6 +52,33 @@ export function mcpProvider(env: McpEnv): OAuthProvider<McpEnv> {
   return provider;
 }
 
+const invalidClient = () =>
+  new Response(JSON.stringify({ error: "invalid_client" }), {
+    status: 401,
+    headers: { "Content-Type": "application/json" },
+  });
+
+// The token endpoint is open to anyone, so it is checked before the provider sees it: the provider
+// writes to KV for a client assertion it can verify (its replay marker) and deletes from KV when a
+// metadata document answers 410, both before it looks at the code or refresh token. Clients
+// register only through CIMD and authenticate with "none", so a client assertion or HTTP Basic
+// is refused, and only clients a signed-in person has authorized are passed on (docs/adr/001).
+export async function screenTokenRequest(req: Request, env: Env): Promise<Response | null> {
+  if (new URL(req.url).pathname !== "/token" || req.method !== "POST") return null;
+  if (req.headers.get("Authorization")) return invalidClient();
+  let form: FormData;
+  try {
+    form = await req.clone().formData();
+  } catch {
+    return invalidClient();
+  }
+  if (form.has("client_assertion") || form.has("client_assertion_type")) return invalidClient();
+  const clientId = form.get("client_id");
+  if (typeof clientId !== "string" || !clientId) return invalidClient();
+  const known = await env.DB.prepare("SELECT 1 FROM mcp_clients WHERE client_id = ?").bind(clientId).first();
+  return known ? null : invalidClient();
+}
+
 // Whether MCP is set up. Without every setting the MCP host is not served at all.
 export function mcpConfigured(env: Env): env is McpEnv {
   return Boolean(env.MCP_HOST && (env as Partial<McpEnv>).OAUTH_KV && env.ACCESS_TEAM_DOMAIN && env.ACCESS_MCP_AUD);

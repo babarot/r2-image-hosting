@@ -83,6 +83,9 @@ export async function handleAuthorize(
         return new Response(null, { status: 302, headers: denied.headers });
       }
       const approved = await oauth.approveConsent(req, handle, { scope: [mcpScope] });
+      await env.DB.prepare("INSERT OR REPLACE INTO mcp_clients (client_id, authorized_at) VALUES (?, ?)")
+        .bind(approved.request.clientId, new Date().toISOString())
+        .run();
       const { redirectTo } = await oauth.completeAuthorization({
         request: approved.request,
         userId: email,
