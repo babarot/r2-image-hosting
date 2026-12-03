@@ -23,9 +23,10 @@ The forces at the time:
 - Every request reaches the Worker before static assets, and the Worker routes by hostname. Static assets are served only on the admin host.
 - The Worker is the OAuth authorization server. Signing the user in is delegated to Cloudflare Access for SaaS (OIDC), so who may connect is decided by the Access policy, the same way as for the admin UI.
 - Clients register only through CIMD. Dynamic Client Registration is not offered.
+- Authorization codes are sent only to redirect URIs on an allowlist: loopback addresses and the callback of claude.ai by default, and others the deployer adds in the settings. A CIMD document is published by whoever controls its domain, so it can name any redirect URI.
 - Every authorization shows the Worker's own consent page before the user is sent to Access. It names the client, its publisher's domain and where access will be sent, and it is bound to the browser and cannot be framed. Consent is never remembered or skipped: with CIMD every claude.ai user presents the same client, so a remembered consent would let anyone who adds this server to their own claude.ai account obtain a token by getting the owner to open an authorization link.
 - Image bytes never travel through MCP. A tool issues an upload URL that works once and expires soon, and the client sends the file to it with an ordinary HTTP request. The Worker issues these URLs and receives the upload itself, and the upload goes through the same checks and processing as an upload from the admin UI (format checks, location stripping, deduplication). R2 presigned URLs are not used.
-- A token issued to an MCP client can only upload. Deleting and renaming stay in the admin UI.
+- A token issued to an MCP client can only upload. Deleting and renaming stay in the admin UI: a deletion cannot be undone and breaks the image in every page that uses its URL, which is too much to leave to a model's mistake.
 - MCP is optional. A deployment without its settings serves only the admin UI, as before.
 
 ## Alternatives
@@ -35,11 +36,13 @@ The forces at the time:
 - Access Managed OAuth, where Access itself is the authorization server: least code, but it was in open beta, its tokens are opaque to the Worker, and the upload endpoint would need a separate bypass application. Not tried in the spike.
 - Sending the image as a tool argument: rejected for size and because a remote server cannot read local files.
 - R2 presigned upload URLs: rejected because they are reusable until expiry, cannot cap the size, and skip the Worker's processing.
+- Dynamic Client Registration: rejected because its endpoint lets anyone write to the OAuth state store without authentication, and exhausting the free tier of that store's writes would stop token issuance and refresh for everyone. Claude Code, Codex and claude.ai all registered through CIMD in the spike.
 
 ## Consequences
 
 - An MCP-enabled deployment needs a second hostname, a KV namespace for the OAuth state, an Access for SaaS application and its credentials as Worker secrets. The setup has to be documented for deployers.
 - The user sees a consent page on every new connection.
+- The consent page cannot tell a flow the owner started from one an attacker started through their own claude.ai account: both show the same client and redirect. The last defense is the owner declining a connection they did not start, so the page must say so, and it must not be made to remember consent.
 - A client that cannot use CIMD cannot connect.
 - Removing someone from the Access policy stops new sign-ins but not tokens already issued; their refresh tokens keep working until they expire, so revoking access needs its own documented step.
 - The upload endpoint has no authentication other than the upload URL itself. Issued URLs must stay single-use and short-lived, and the size must be checked before the body is read.
