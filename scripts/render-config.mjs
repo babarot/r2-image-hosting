@@ -81,7 +81,7 @@ if (mcpHost) {
 // value appears. wrangler cuts long values short ("e899f41b...") when it lists the bindings, so
 // mask their leading parts too. Workflow commands are consumed by the runner, not printed.
 if (env.GITHUB_ACTIONS === "true") {
-  for (const value of [adminHost, env.D1_DATABASE_ID, env.ACCESS_TEAM_DOMAIN, env.ACCESS_AUD, env.ACCESS_MCP_AUD].filter(Boolean)) {
+  for (const value of [adminHost, env.D1_DATABASE_ID, env.ACCESS_TEAM_DOMAIN, env.ACCESS_AUD, env.ACCESS_MCP_AUD, env.OAUTH_KV_ID].filter(Boolean)) {
     console.log(`::add-mask::${value}`);
     for (let n = 30; n < value.length; n++) console.log(`::add-mask::${value.slice(0, n)}`);
   }

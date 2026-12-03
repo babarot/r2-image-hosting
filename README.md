@@ -54,7 +54,7 @@ Optionally, the same Worker serves a remote MCP server on a host of its own, so 
    | Variable | Example |
    |---|---|
    | `MCP_HOST` | `mcp.example.com`, neither the admin host nor the public domain |
-   | `OAUTH_KV_ID` | the id from step 1 |
+   | `OAUTH_KV_ID` | the id from step 1 (a secret in CI) |
    | `ACCESS_MCP_AUD` | the AUD tag from step 2 (a secret in CI) |
    | `MCP_REDIRECT_ALLOWLIST` | optional: more redirect URIs clients may use, comma separated |
 

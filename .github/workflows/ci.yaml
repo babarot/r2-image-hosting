@@ -54,9 +54,9 @@ jobs:
       APP_NAME: ${{ vars.APP_NAME }}
       PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
       PUBLIC_ZONE_ID: ${{ vars.PUBLIC_ZONE_ID }}
-      # Optional: the MCP server (docs/adr/001). The AUD of its Access application is a secret below.
+      # Optional: the MCP server (docs/adr/001). The KV namespace id and the AUD of its Access
+      # application are secrets below.
       MCP_HOST: ${{ vars.MCP_HOST }}
-      OAUTH_KV_ID: ${{ vars.OAUTH_KV_ID }}
       MCP_REDIRECT_ALLOWLIST: ${{ vars.MCP_REDIRECT_ALLOWLIST }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,6 +75,7 @@ jobs:
           ACCESS_TEAM_DOMAIN: ${{ secrets.ACCESS_TEAM_DOMAIN }}
           ACCESS_AUD: ${{ secrets.ACCESS_AUD }}
           ACCESS_MCP_AUD: ${{ secrets.ACCESS_MCP_AUD }}
+          OAUTH_KV_ID: ${{ secrets.OAUTH_KV_ID }}
       - run: npm run build
       - name: Apply D1 migrations
         run: npx wrangler d1 migrations apply "$D1_DATABASE_NAME" --remote
