@@ -79,6 +79,26 @@ export async function screenTokenRequest(req: Request, env: Env): Promise<Respon
   return known ? null : invalidClient();
 }
 
+// The provider deletes its copy of a client metadata document whenever the document answers 410,
+// before it checks the code or refresh token, so a request naming an authorized client whose
+// document was withdrawn would delete from KV without authentication. No copy is kept
+// (clientIdMetadataDocumentFallback: false), so those deletes are dropped (docs/adr/001). The
+// prefix is the library's (CIMD_LAST_GOOD_KEY_PREFIX in 1.4.0, pinned in package.json); check it
+// again when upgrading the library.
+export const cimdCopyPrefix = "cimd:";
+
+export function guardKv(kv: KVNamespace): KVNamespace {
+  return new Proxy(kv, {
+    get(target, prop) {
+      if (prop === "delete") {
+        return (key: string) => (key.startsWith(cimdCopyPrefix) ? Promise.resolve() : target.delete(key));
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
 // Whether MCP is set up. Without every setting the MCP host is not served at all.
 export function mcpConfigured(env: Env): env is McpEnv {
   return Boolean(env.MCP_HOST && (env as Partial<McpEnv>).OAUTH_KV && env.ACCESS_TEAM_DOMAIN && env.ACCESS_MCP_AUD);

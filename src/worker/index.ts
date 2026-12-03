@@ -1,5 +1,5 @@
 import { createApp } from "./app";
-import { mcpConfigured, mcpProvider, screenTokenRequest } from "./mcp";
+import { guardKv, mcpConfigured, mcpProvider, screenTokenRequest } from "./mcp";
 
 const app = createApp();
 
@@ -11,7 +11,8 @@ export default {
     const host = new URL(req.url).hostname;
     if (env.MCP_HOST && host === env.MCP_HOST) {
       if (!mcpConfigured(env)) return new Response("MCP is not configured", { status: 503 });
-      return (await screenTokenRequest(req, env)) ?? mcpProvider(env).fetch(req, env, ctx);
+      const guarded = { ...env, OAUTH_KV: guardKv(env.OAUTH_KV) };
+      return (await screenTokenRequest(req, env)) ?? mcpProvider(guarded).fetch(req, guarded, ctx);
     }
     if (new URL(req.url).pathname.startsWith("/api/")) return app.fetch(req, env, ctx);
     return env.ASSETS.fetch(req);

@@ -1,6 +1,7 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import worker from "../src/worker/index";
+import { cimdCopyPrefix, guardKv } from "../src/worker/mcp";
 import { redirectAllowed } from "../src/worker/mcp/redirects";
 import { issueTicket, ticketLifetimeMs, useTicket } from "../src/worker/mcp/tickets";
 import { png } from "./fixtures";
@@ -108,6 +109,19 @@ describe("POST /upload/:token", () => {
   it("answers 404 for an unknown token", async () => {
     expect((await uploadTo("A".repeat(43))).status).toBe(404);
     expect((await uploadTo("short")).status).toBe(404);
+  });
+});
+
+describe("guarded KV", () => {
+  it("drops deletes of CIMD copies and passes everything else through", async () => {
+    const kv = guardKv(env.OAUTH_KV);
+    await env.OAUTH_KV.put(`${cimdCopyPrefix}x`, "copy");
+    await kv.put("grant:x", "grant");
+    await kv.delete(`${cimdCopyPrefix}x`);
+    expect(await env.OAUTH_KV.get(`${cimdCopyPrefix}x`)).toBe("copy");
+    await kv.delete("grant:x");
+    expect(await kv.get("grant:x")).toBeNull();
+    await env.OAUTH_KV.delete(`${cimdCopyPrefix}x`);
   });
 });
 
