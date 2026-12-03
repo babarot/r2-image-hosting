@@ -1,5 +1,5 @@
 import { createMiddleware } from "hono/factory";
-import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { createRemoteJWKSet, type JWTPayload, jwtVerify, type JWTVerifyGetKey } from "jose";
 
 // Returns the keys that sign the Access tokens of a team. Tests pass local keys instead.
 export type AccessKeys = (teamDomain: string) => JWTVerifyGetKey;
@@ -33,20 +33,33 @@ export function accessAuth(keys: AccessKeys = remoteAccessKeys) {
     if (!token) {
       return c.json({ error: "unauthorized" }, 401);
     }
-    try {
-      const { payload } = await jwtVerify(token, keys(teamDomain), {
-        issuer: `https://${teamDomain}`,
-        audience,
-        algorithms: ["RS256"],
-      });
-      // A person has an email; a service token has a common_name (its client id).
-      const subject = payload.email ?? payload.common_name ?? payload.sub;
-      c.set("accessSubject", String(subject));
-    } catch {
-      return c.json({ error: "unauthorized" }, 401);
-    }
+    const payload = await verifyAccessToken(token, teamDomain, audience, keys);
+    if (!payload) return c.json({ error: "unauthorized" }, 401);
+    // A person has an email; a service token has a common_name (its client id).
+    const subject = payload.email ?? payload.common_name ?? payload.sub;
+    c.set("accessSubject", String(subject));
     await next();
   });
+}
+
+// Verifies a Cloudflare Access token for one application and returns its claims, or null.
+export async function verifyAccessToken(
+  token: string,
+  teamDomain: string,
+  audience: string,
+  keys: AccessKeys = remoteAccessKeys,
+): Promise<JWTPayload | null> {
+  if (!teamDomainPattern.test(teamDomain) || !audience) return null;
+  try {
+    const { payload } = await jwtVerify(token, keys(teamDomain), {
+      issuer: `https://${teamDomain}`,
+      audience,
+      algorithms: ["RS256"],
+    });
+    return payload;
+  } catch {
+    return null;
+  }
 }
 
 const safeMethods = new Set(["GET", "HEAD", "OPTIONS"]);

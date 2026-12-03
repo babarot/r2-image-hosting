@@ -10,8 +10,7 @@ const mcpHost = "mcp.example";
 const mcpEnv: Env = {
   ...testEnv,
   MCP_HOST: mcpHost,
-  ACCESS_SAAS_CLIENT_ID: "saas-client",
-  ACCESS_SAAS_CLIENT_SECRET: "saas-secret",
+  ACCESS_MCP_AUD: "mcp-audience",
 };
 const ctx = { waitUntil() {}, passThroughOnException() {}, props: {} } as unknown as ExecutionContext;
 
@@ -156,8 +155,14 @@ describe("hosts", () => {
     expect((await call(`https://${mcpHost}/register`, { method: "POST" })).status).toBe(404);
   });
 
+  it("refuses /authorize without an Access token, before touching OAuth state", async () => {
+    const res = await call(`https://${mcpHost}/authorize?response_type=code&client_id=https://claude.ai/oauth/mcp-oauth-client-metadata`);
+    expect(res.status).toBe(401);
+    expect(await env.OAUTH_KV.list()).toMatchObject({ keys: [] });
+  });
+
   it("answers 503 on the MCP host while MCP is not fully configured", async () => {
-    const res = await call(`https://${mcpHost}/mcp`, { method: "POST" }, { ...mcpEnv, ACCESS_SAAS_CLIENT_SECRET: undefined });
+    const res = await call(`https://${mcpHost}/mcp`, { method: "POST" }, { ...mcpEnv, ACCESS_MCP_AUD: "" });
     expect(res.status).toBe(503);
   });
 });

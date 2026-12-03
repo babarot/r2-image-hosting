@@ -67,6 +67,10 @@ if (mcpHost) {
     console.error("MCP_HOST must be neither the admin host nor the public domain");
     process.exit(1);
   }
+  if (!env.ACCESS_MCP_AUD) {
+    console.error("With MCP_HOST, ACCESS_MCP_AUD must be the AUD of the Access application on its /authorize");
+    process.exit(1);
+  }
   if (!/^[0-9a-f]{32}$/.test(env.OAUTH_KV_ID ?? "")) {
     console.error("With MCP_HOST, OAUTH_KV_ID must be the id of a KV namespace");
     process.exit(1);
@@ -77,7 +81,7 @@ if (mcpHost) {
 // value appears. wrangler cuts long values short ("e899f41b...") when it lists the bindings, so
 // mask their leading parts too. Workflow commands are consumed by the runner, not printed.
 if (env.GITHUB_ACTIONS === "true") {
-  for (const value of [adminHost, env.D1_DATABASE_ID, env.ACCESS_TEAM_DOMAIN, env.ACCESS_AUD]) {
+  for (const value of [adminHost, env.D1_DATABASE_ID, env.ACCESS_TEAM_DOMAIN, env.ACCESS_AUD, env.ACCESS_MCP_AUD].filter(Boolean)) {
     console.log(`::add-mask::${value}`);
     for (let n = 30; n < value.length; n++) console.log(`::add-mask::${value.slice(0, n)}`);
   }
@@ -105,6 +109,7 @@ config.vars = {
   PUBLIC_ZONE_ID: env.PUBLIC_ZONE_ID ?? "",
   // Optional: the MCP server for AI clients (docs/adr/001)
   MCP_HOST: mcpHost,
+  ACCESS_MCP_AUD: mcpHost ? env.ACCESS_MCP_AUD : "",
   MCP_REDIRECT_ALLOWLIST: env.MCP_REDIRECT_ALLOWLIST ?? "",
 };
 

@@ -55,10 +55,10 @@
     // purge that zone's cache), deleting an image also purges it from Cloudflare's cache.
     "PUBLIC_ZONE_ID": "",
     // The host of the MCP server for AI clients (see docs/adr/001). Empty turns MCP off. It must
-    // not be the admin host, and it is not behind the Access application of the admin host. With
-    // it, set the ACCESS_SAAS_CLIENT_ID and ACCESS_SAAS_CLIENT_SECRET secrets of an Access for
-    // SaaS (OIDC) application whose redirect URL is https://<MCP_HOST>/callback.
+    // not be the admin host. Only its /authorize path is behind Access: a self-hosted
+    // application of its own, whose Application Audience (AUD) tag is ACCESS_MCP_AUD.
     "MCP_HOST": "",
+    "ACCESS_MCP_AUD": "",
     // Redirect URIs MCP clients may use besides loopback addresses and claude.ai's callback,
     // comma separated, each matched exactly.
     "MCP_REDIRECT_ALLOWLIST": ""

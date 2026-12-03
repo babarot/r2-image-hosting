@@ -26,7 +26,7 @@ export function mcpProvider(env: McpEnv): OAuthProvider<McpEnv> {
         const path = new URL(req.url).pathname;
         const upload = path.match(/^\/upload\/([^/]+)$/);
         if (upload) return handleUpload(req, env, upload[1]);
-        if (path === "/authorize" || path === "/callback") {
+        if (path === "/authorize") {
           return handleAuthorize(req, env as McpEnv & { OAUTH_PROVIDER: NonNullable<Env["OAUTH_PROVIDER"]> });
         }
         return new Response("not found", { status: 404 });
@@ -54,11 +54,5 @@ export function mcpProvider(env: McpEnv): OAuthProvider<McpEnv> {
 
 // Whether MCP is set up. Without every setting the MCP host is not served at all.
 export function mcpConfigured(env: Env): env is McpEnv {
-  return Boolean(
-    env.MCP_HOST &&
-      (env as Partial<McpEnv>).OAUTH_KV &&
-      env.ACCESS_TEAM_DOMAIN &&
-      env.ACCESS_SAAS_CLIENT_ID &&
-      env.ACCESS_SAAS_CLIENT_SECRET,
-  );
+  return Boolean(env.MCP_HOST && (env as Partial<McpEnv>).OAUTH_KV && env.ACCESS_TEAM_DOMAIN && env.ACCESS_MCP_AUD);
 }

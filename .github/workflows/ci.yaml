@@ -54,7 +54,7 @@ jobs:
       APP_NAME: ${{ vars.APP_NAME }}
       PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
       PUBLIC_ZONE_ID: ${{ vars.PUBLIC_ZONE_ID }}
-      # Optional: the MCP server (docs/adr/001). Its Access for SaaS credentials are Worker secrets.
+      # Optional: the MCP server (docs/adr/001). The AUD of its Access application is a secret below.
       MCP_HOST: ${{ vars.MCP_HOST }}
       OAUTH_KV_ID: ${{ vars.OAUTH_KV_ID }}
       MCP_REDIRECT_ALLOWLIST: ${{ vars.MCP_REDIRECT_ALLOWLIST }}
@@ -74,6 +74,7 @@ jobs:
           D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
           ACCESS_TEAM_DOMAIN: ${{ secrets.ACCESS_TEAM_DOMAIN }}
           ACCESS_AUD: ${{ secrets.ACCESS_AUD }}
+          ACCESS_MCP_AUD: ${{ secrets.ACCESS_MCP_AUD }}
       - run: npm run build
       - name: Apply D1 migrations
         run: npx wrangler d1 migrations apply "$D1_DATABASE_NAME" --remote
