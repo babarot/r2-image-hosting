@@ -34,3 +34,52 @@ $ npm test
 Deleting an image purges it from Cloudflare's cache, which needs `PUBLIC_ZONE_ID` and a Worker secret `CACHE_PURGE_TOKEN` (an API token allowed to purge that zone's cache, set with `wrangler secret put`). Images are cached for a year, so without them a deleted image can still be served from the edge: deleting then removes the object but keeps the asset as `deleting` (listed with `GET /api/assets?status=deleting`) and answers 202, and deleting it again after the purge is set up finishes the job. Until it finishes, uploading the same image again is refused with 409.
 
 The CI workflow deploys from `main` in the `production` environment. `ADMIN_HOST`, `D1_DATABASE_ID`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` are secrets of it, so the logs mask them, together with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; the other values are variables.
+
+## Uploading from AI clients (MCP)
+
+Optionally, the same Worker serves a remote MCP server on a host of its own, so that Claude Code, Codex, claude.ai and other MCP clients can upload images for you. You ask the AI to upload an image; it calls the `create_upload` tool, sends the file to the one-time URL the tool returns, and gets back the public URL and Markdown. The client signs you in with OAuth the first time, so no token is pasted anywhere. Tokens can only upload: deleting and renaming stay in the admin UI. The reasons behind this design are in [ADR-001](docs/adr/001-ai-clients-upload-through-a-remote-mcp-server.md).
+
+### Setting it up
+
+1. Create a KV namespace for the OAuth state:
+
+   ```console
+   $ npx wrangler kv namespace create my-images-oauth
+   ```
+
+2. In Cloudflare Zero Trust, add a self-hosted Access application whose destination is only the authorization endpoint of the MCP host, `<MCP_HOST>/authorize`, with a policy that allows the people who may connect. The rest of the MCP host must stay outside Access. Note its AUD tag.
+
+3. Set these besides the variables above, then deploy:
+
+   | Variable | Example |
+   |---|---|
+   | `MCP_HOST` | `mcp.example.com`, neither the admin host nor the public domain |
+   | `OAUTH_KV_ID` | the id from step 1 |
+   | `ACCESS_MCP_AUD` | the AUD tag from step 2 (a secret in CI) |
+   | `MCP_REDIRECT_ALLOWLIST` | optional: more redirect URIs clients may use, comma separated |
+
+   Without `MCP_HOST` nothing of this is deployed. Clients may be sent the authorization code only on loopback addresses and claude.ai's callback, unless you add others to `MCP_REDIRECT_ALLOWLIST`.
+
+### Connecting a client
+
+The server URL is `https://<MCP_HOST>/mcp`.
+
+```console
+$ claude mcp add --transport http -s user my-images https://mcp.example.com/mcp
+$ codex mcp add my-images --url https://mcp.example.com/mcp && codex mcp login my-images
+```
+
+In claude.ai, add it as a custom connector. On the first connection the browser goes through Access, then a consent page that names the client and where access will be sent. Deny it if you did not just start connecting that client yourself.
+
+Clients must support Client ID Metadata Documents; there is no dynamic client registration.
+
+### Revoking access
+
+Removing someone from the Access policy stops new sign-ins, but clients that already connected keep refreshing their tokens. To end those too, delete the person's grants and tokens from the OAuth KV namespace (the key layout is that of `@cloudflare/workers-oauth-provider`):
+
+```console
+$ { npx wrangler kv key list --namespace-id <OAUTH_KV_ID> --remote --prefix "grant:someone@example.com:"; \
+    npx wrangler kv key list --namespace-id <OAUTH_KV_ID> --remote --prefix "token:someone@example.com:"; } \
+  | jq -s 'add | map(.name)' > keys.json
+$ npx wrangler kv bulk delete --namespace-id <OAUTH_KV_ID> --remote keys.json
+```
