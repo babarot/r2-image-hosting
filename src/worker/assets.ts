@@ -179,31 +179,46 @@ assets.delete("/:id", async (c) => {
 });
 
 assets.post("/", async (c) => {
-  const declared = Number(c.req.header("Content-Length") ?? "0");
+  const file = await readUploadedFile(c.req.raw);
+  if (!(file instanceof File)) return c.json(file.body, file.status);
+  const result = await registerImage(c.env, file);
+  return c.json(result.body, result.status);
+});
+
+return assets;
+}
+
+type Failure = { status: 400 | 409 | 413 | 415 | 422 | 500; body: { error: string } };
+
+// Reads the image from a multipart request. The declared length is checked before the body is
+// read, since one of the endpoints that call this has no authentication but the upload URL.
+export async function readUploadedFile(request: Request): Promise<File | Failure> {
+  const declared = Number(request.headers.get("Content-Length") ?? "0");
   // The multipart envelope adds a little to the file itself.
   if (declared > maxUploadBytes + 64 * 1024) {
-    return c.json({ error: "the file is larger than 10 MiB" }, 413);
+    return { status: 413, body: { error: "the file is larger than 10 MiB" } };
   }
-
   let file: File | undefined;
   try {
-    const form = await c.req.formData();
-    const value = form.get("file");
+    const value = (await request.formData()).get("file");
     if (value instanceof File) file = value;
-  } catch {
-    return c.json({ error: "send the image as multipart/form-data in the field 'file'" }, 400);
-  }
-  if (!file) {
-    return c.json({ error: "send the image as multipart/form-data in the field 'file'" }, 400);
-  }
-  if (file.size > maxUploadBytes) {
-    return c.json({ error: "the file is larger than 10 MiB" }, 413);
-  }
+  } catch {}
+  if (!file) return { status: 400, body: { error: "send the image as multipart/form-data in the field 'file'" } };
+  if (file.size > maxUploadBytes) return { status: 413, body: { error: "the file is larger than 10 MiB" } };
+  return file;
+}
 
+// Registers an uploaded image: checks the format, removes location data, deduplicates by the
+// SHA-256 of the stored bytes, stores the object, then the row. Shared by the admin API and the
+// MCP upload URL, so both get the same checks.
+export async function registerImage(
+  env: Env,
+  file: File,
+): Promise<{ status: 200 | 201; body: ReturnType<typeof toResponse> & { locationRemoved?: boolean } } | Failure> {
   const original = new Uint8Array(await file.arrayBuffer());
   const format = detectFormat(original);
   if (!format) {
-    return c.json({ error: "only JPEG, PNG, GIF, WebP and AVIF images are accepted" }, 415);
+    return { status: 415, body: { error: "only JPEG, PNG, GIF, WebP and AVIF images are accepted" } };
   }
 
   // Location data is removed before the image is stored; the SHA-256 is of the stored bytes. An
@@ -214,19 +229,17 @@ assets.post("/", async (c) => {
     ({ bytes, removed: locationRemoved } = removeLocation(original, format.format));
   } catch (e) {
     if (e instanceof UnreadableMetadataError) {
-      return c.json({ error: `the image's location data cannot be removed: ${e.message}` }, 422);
+      return { status: 422, body: { error: `the image's location data cannot be removed: ${e.message}` } };
     }
     throw e;
   }
 
   const sha256 = toHex(await crypto.subtle.digest("SHA-256", bytes));
-  const publicBaseUrl = c.env.PUBLIC_BASE_URL;
+  const publicBaseUrl = env.PUBLIC_BASE_URL;
 
-  const existing = await c.env.DB.prepare("SELECT * FROM assets WHERE sha256 = ?")
-    .bind(sha256)
-    .first<AssetRow>();
-  if (existing?.status === "ready") return c.json(toResponse(existing, publicBaseUrl), 200);
-  if (existing) return c.json({ error: "the same image is being deleted; try again later" }, 409);
+  const existing = await env.DB.prepare("SELECT * FROM assets WHERE sha256 = ?").bind(sha256).first<AssetRow>();
+  if (existing?.status === "ready") return { status: 200, body: toResponse(existing, publicBaseUrl) };
+  if (existing) return { status: 409, body: { error: "the same image is being deleted; try again later" } };
 
   const id = crypto.randomUUID();
   const row: AssetRow = {
@@ -243,15 +256,15 @@ assets.post("/", async (c) => {
 
   // R2 first, then D1: a failure in between leaves an object without a row, which the
   // reconciliation reports, never a row without its object.
-  const stored = await c.env.BUCKET.put(row.object_key, bytes, {
+  const stored = await env.BUCKET.put(row.object_key, bytes, {
     httpMetadata: { contentType: row.content_type, cacheControl },
     sha256,
     onlyIf: { etagDoesNotMatch: "*" },
   });
-  if (!stored) return c.json({ error: "an object with the same key already exists" }, 500);
+  if (!stored) return { status: 500, body: { error: "an object with the same key already exists" } };
 
   try {
-    await c.env.DB.prepare(
+    await env.DB.prepare(
       `INSERT INTO assets (id, object_key, filename, content_type, type, size_bytes, sha256, status, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
@@ -270,15 +283,13 @@ assets.post("/", async (c) => {
   } catch (e) {
     // The insert may have been committed even though it reported an error (a lost response), so
     // look before removing the object: deleting it under our own row would publish a broken URL.
-    const current = await c.env.DB.prepare("SELECT * FROM assets WHERE sha256 = ?")
-      .bind(sha256)
-      .first<AssetRow>();
-    if (current?.id === row.id) return c.json(toResponse(current, publicBaseUrl), 201);
+    const current = await env.DB.prepare("SELECT * FROM assets WHERE sha256 = ?").bind(sha256).first<AssetRow>();
+    if (current?.id === row.id) return { status: 201, body: toResponse(current, publicBaseUrl) };
     if (current) {
       // Another upload of the same image won the race; our object is not referenced.
-      await c.env.BUCKET.delete(row.object_key);
-      if (current.status === "ready") return c.json(toResponse(current, publicBaseUrl), 200);
-      return c.json({ error: "the same image is being deleted; try again later" }, 409);
+      await env.BUCKET.delete(row.object_key);
+      if (current.status === "ready") return { status: 200, body: toResponse(current, publicBaseUrl) };
+      return { status: 409, body: { error: "the same image is being deleted; try again later" } };
     }
     // No row: the insert probably did not happen, but it could still be committed late. The
     // object is left for the reconciliation to report rather than risk a row without it.
@@ -286,8 +297,5 @@ assets.post("/", async (c) => {
   }
 
   // locationRemoved tells the uploader that location data was found and taken out.
-  return c.json({ ...toResponse(row, publicBaseUrl), locationRemoved }, 201);
-});
-
-return assets;
+  return { status: 201, body: { ...toResponse(row, publicBaseUrl), locationRemoved } };
 }

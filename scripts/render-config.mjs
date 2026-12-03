@@ -55,6 +55,24 @@ if (
   process.exit(1);
 }
 
+// MCP is optional (docs/adr/001). Its host gets the Worker as a second custom domain, so the same
+// care applies, and it must be neither the admin host nor the public domain.
+const mcpHost = (env.MCP_HOST ?? "").toLowerCase();
+if (mcpHost) {
+  if (!/^[a-z0-9.-]+$/.test(mcpHost) || mcpHost.endsWith(".example")) {
+    console.error("MCP_HOST is not a host name of a real domain");
+    process.exit(1);
+  }
+  if (mcpHost === adminHost || mcpHost === publicHost) {
+    console.error("MCP_HOST must be neither the admin host nor the public domain");
+    process.exit(1);
+  }
+  if (!/^[0-9a-f]{32}$/.test(env.OAUTH_KV_ID ?? "")) {
+    console.error("With MCP_HOST, OAUTH_KV_ID must be the id of a KV namespace");
+    process.exit(1);
+  }
+}
+
 // In GitHub Actions the identifying values are secrets, which the logs mask only where the whole
 // value appears. wrangler cuts long values short ("e899f41b...") when it lists the bindings, so
 // mask their leading parts too. Workflow commands are consumed by the runner, not printed.
@@ -68,6 +86,12 @@ if (env.GITHUB_ACTIONS === "true") {
 const config = parse(readFileSync("wrangler.example.jsonc", "utf8"));
 config.name = env.WORKER_NAME;
 config.routes = [{ pattern: adminHost, custom_domain: true }];
+if (mcpHost) {
+  config.routes.push({ pattern: mcpHost, custom_domain: true });
+  config.kv_namespaces[0].id = env.OAUTH_KV_ID;
+} else {
+  delete config.kv_namespaces;
+}
 config.d1_databases[0].database_name = env.D1_DATABASE_NAME;
 config.d1_databases[0].database_id = env.D1_DATABASE_ID;
 config.r2_buckets[0].bucket_name = env.R2_BUCKET_NAME;
@@ -79,6 +103,9 @@ config.vars = {
   ACCESS_AUD: env.ACCESS_AUD,
   // Optional: with it and the CACHE_PURGE_TOKEN Worker secret, deleting purges the cache
   PUBLIC_ZONE_ID: env.PUBLIC_ZONE_ID ?? "",
+  // Optional: the MCP server for AI clients (docs/adr/001)
+  MCP_HOST: mcpHost,
+  MCP_REDIRECT_ALLOWLIST: env.MCP_REDIRECT_ALLOWLIST ?? "",
 };
 
 writeFileSync("wrangler.jsonc", `${JSON.stringify(config, null, 2)}\n`);

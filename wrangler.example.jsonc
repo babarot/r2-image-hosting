@@ -5,13 +5,18 @@
   "name": "r2-image-hosting",
   "main": "src/worker/index.ts",
   "compatibility_date": "2026-11-25",
+  // Keeps the MCP server's fetches of client metadata documents off private addresses.
+  "compatibility_flags": ["global_fetch_strictly_public"],
   // The admin UI and API are reached only through the host Cloudflare Access protects, so the
   // workers.dev and preview URLs stay off.
   "workers_dev": false,
   "preview_urls": false,
+  // Every request reaches the Worker first, which serves the admin UI from these assets only on
+  // the admin host, so the MCP host never serves it.
   "assets": {
+    "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": true
   },
   "d1_databases": [
     {
@@ -28,6 +33,14 @@
       "bucket_name": "r2-image-hosting-assets"
     }
   ],
+  // Holds the MCP server's OAuth state. Needed only with MCP_HOST; scripts/render-config.mjs
+  // leaves it out otherwise. The id is the one `wrangler kv namespace create` prints.
+  "kv_namespaces": [
+    {
+      "binding": "OAUTH_KV",
+      "id": "00000000000000000000000000000000"
+    }
+  ],
   "vars": {
     // Shown in the admin UI
     "APP_NAME": "r2-image-hosting",
@@ -40,7 +53,15 @@
     "ACCESS_AUD": "",
     // The zone id of the public domain. With the CACHE_PURGE_TOKEN secret (an API token that may
     // purge that zone's cache), deleting an image also purges it from Cloudflare's cache.
-    "PUBLIC_ZONE_ID": ""
+    "PUBLIC_ZONE_ID": "",
+    // The host of the MCP server for AI clients (see docs/adr/001). Empty turns MCP off. It must
+    // not be the admin host, and it is not behind the Access application of the admin host. With
+    // it, set the ACCESS_SAAS_CLIENT_ID and ACCESS_SAAS_CLIENT_SECRET secrets of an Access for
+    // SaaS (OIDC) application whose redirect URL is https://<MCP_HOST>/callback.
+    "MCP_HOST": "",
+    // Redirect URIs MCP clients may use besides loopback addresses and claude.ai's callback,
+    // comma separated, each matched exactly.
+    "MCP_REDIRECT_ALLOWLIST": ""
   },
   "observability": {
     "enabled": true
