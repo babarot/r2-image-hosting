@@ -12,6 +12,9 @@ export async function handleUpload(req: Request, env: Env, token: string): Promi
   // Browsers send Origin; curl and the AI clients' HTTP tools do not. A page must not be able to
   // spend or use a URL it learned.
   if (req.headers.get("Origin")) return json({ error: "uploads from web pages are not accepted" }, 403);
+  // Without a declared length the size could only be checked after reading the body. curl and
+  // other HTTP clients send it for a file upload.
+  if (!req.headers.get("Content-Length")) return json({ error: "Content-Length is required" }, 411);
   const subject = await useTicket(env.DB, token);
   if (!subject) return json({ error: "this upload URL has expired or was used; ask for a new one" }, 404);
   const file = await readUploadedFile(req);

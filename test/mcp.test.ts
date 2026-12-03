@@ -19,10 +19,16 @@ function call(url: string, init: RequestInit = {}, e: Env = mcpEnv) {
   return worker.fetch(new Request(url, init) as Request<unknown, IncomingRequestCfProperties>, e, ctx);
 }
 
-function uploadTo(token: string, bytes = png(), headers: HeadersInit = {}) {
+// curl sends Content-Length for a file upload; a Request built from FormData here does not.
+async function uploadTo(token: string, bytes = png(), headers: HeadersInit = {}) {
   const form = new FormData();
   form.append("file", new File([bytes], "diagram.png"));
-  return call(`https://${mcpHost}/upload/${token}`, { method: "POST", body: form, headers });
+  const encoded = new Request("https://x.example", { method: "POST", body: form });
+  const body = await encoded.arrayBuffer();
+  const h = new Headers(headers);
+  h.set("Content-Type", encoded.headers.get("Content-Type") ?? "");
+  h.set("Content-Length", String(body.byteLength));
+  return call(`https://${mcpHost}/upload/${token}`, { method: "POST", body, headers: h });
 }
 
 beforeEach(async () => {
@@ -90,6 +96,13 @@ describe("POST /upload/:token", () => {
     const token = await issueTicket(env.DB, "owner@example.com");
     expect((await uploadTo(token, png(), { Origin: "https://evil.example" })).status).toBe(403);
     expect((await uploadTo(token)).status).toBe(201);
+  });
+
+  it("requires Content-Length without using the URL", async () => {
+    const token = await issueTicket(env.DB, "owner@example.com");
+    const res = await call(`https://${mcpHost}/upload/${token}`, { method: "POST", body: new ReadableStream(), duplex: "half" } as RequestInit);
+    expect(res.status).toBe(411);
+    expect(await useTicket(env.DB, token)).toBe("owner@example.com");
   });
 
   it("answers 404 for an unknown token", async () => {

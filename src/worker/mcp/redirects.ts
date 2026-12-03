@@ -11,7 +11,7 @@ function isLoopback(url: URL): boolean {
   );
 }
 
-export function redirectAllowed(redirectUri: string, extra: string): boolean {
+export function redirectAllowed(redirectUri: string, extra = ""): boolean {
   if (!URL.canParse(redirectUri)) return false;
   const url = new URL(redirectUri);
   if (url.username || url.password || url.hash) return false;

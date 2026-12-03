@@ -36,6 +36,9 @@ export function mcpProvider(env: McpEnv): OAuthProvider<McpEnv> {
     tokenEndpoint: "/token",
     // No clientRegistrationEndpoint: clients register only through CIMD (docs/adr/001).
     clientIdMetadataDocumentEnabled: true,
+    // No last-good copy in KV: it is written on every fresh fetch, and anyone can make the server
+    // fetch a document of their own, so it would be an unauthenticated KV write (docs/adr/001).
+    clientIdMetadataDocumentFallback: false,
     scopesSupported: [mcpScope],
     requiredScopes: [mcpScope],
     resourceMetadata: {
