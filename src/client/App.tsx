@@ -43,6 +43,8 @@ export function App() {
   // The cursor of the next page, with the search it belongs to, so it is never used for another search.
   const [pager, setPager] = useState<{ cursor: string | null; query: string }>({ cursor: null, query: "" });
   const [loadingMore, setLoadingMore] = useState(false);
+  // Set when loading the next page fails; it is not retried on its own until the user asks.
+  const [moreFailed, setMoreFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [stopped, setStopped] = useState<Asset[]>([]);
   const [uploads, setUploads] = useState<Upload[]>([]);
@@ -88,6 +90,7 @@ export function App() {
     const id = ++requestId.current;
     setLoading(true);
     setPager((p) => ({ ...p, cursor: null }));
+    setMoreFailed(false);
     try {
       const [page, stoppedPage] = await Promise.all([
         listAssets({ q: query, limit: pageSize }),
@@ -121,6 +124,7 @@ export function App() {
       setAssets((list) => [...list, ...page.assets]);
       setPager({ cursor: page.nextCursor, query: pageQuery });
     } catch (e) {
+      if (id === requestId.current) setMoreFailed(true);
       handleError(e);
     } finally {
       setLoadingMore(false);
@@ -131,13 +135,13 @@ export function App() {
   // is set up again after each load, and reports at once if the end is still in view.
   useEffect(() => {
     const target = sentinel.current;
-    if (!target || !pager.cursor || loadingMore) return;
+    if (!target || !pager.cursor || loadingMore || moreFailed) return;
     const observer = new IntersectionObserver((entries) => entries[0]?.isIntersecting && loadMore(), {
       rootMargin: "600px 0px",
     });
     observer.observe(target);
     return () => observer.disconnect();
-  }, [pager.cursor, loadingMore, loadMore]);
+  }, [pager.cursor, loadingMore, moreFailed, loadMore]);
 
   const upload = useCallback(
     (files: File[]) => {
@@ -364,7 +368,25 @@ export function App() {
         )}
         {pager.cursor && assets.length > 0 && (
           <div className="more" ref={sentinel} aria-live="polite">
-            {loadingMore ? "Loading…" : ""}
+            {loadingMore ? (
+              "Loading…"
+            ) : moreFailed ? (
+              <>
+                Could not load more images.{" "}
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setMoreFailed(false);
+                    loadMore();
+                  }}
+                >
+                  Retry
+                </button>
+              </>
+            ) : (
+              ""
+            )}
           </div>
         )}
       </div>
