@@ -40,7 +40,9 @@ export function App() {
   const [format, setFormat] = useState<CopyFormat>(storedFormat);
   const [query, setQuery] = useState("");
   const [assets, setAssets] = useState<Asset[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  // The cursor of the next page, with the search it belongs to, so it is never used for another search.
+  const [pager, setPager] = useState<{ cursor: string | null; query: string }>({ cursor: null, query: "" });
+  const [loadingMore, setLoadingMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [stopped, setStopped] = useState<Asset[]>([]);
   const [uploads, setUploads] = useState<Upload[]>([]);
@@ -51,7 +53,6 @@ export function App() {
   const fileInput = useRef<HTMLInputElement>(null);
   const requestId = useRef(0);
   const sentinel = useRef<HTMLDivElement>(null);
-  const loadingMore = useRef(false);
 
   const toast = useCallback((text: string, kind: Toast["kind"] = "ok") => {
     const id = Date.now() + Math.random();
@@ -86,6 +87,7 @@ export function App() {
   const reload = useCallback(async () => {
     const id = ++requestId.current;
     setLoading(true);
+    setPager((p) => ({ ...p, cursor: null }));
     try {
       const [page, stoppedPage] = await Promise.all([
         listAssets({ q: query, limit: pageSize }),
@@ -93,7 +95,7 @@ export function App() {
       ]);
       if (id !== requestId.current) return;
       setAssets(page.assets);
-      setNextCursor(page.nextCursor);
+      setPager({ cursor: page.nextCursor, query });
       setStopped(stoppedPage.assets);
     } catch (e) {
       handleError(e);
@@ -108,34 +110,34 @@ export function App() {
   }, [reload]);
 
   const loadMore = useCallback(async () => {
-    if (!nextCursor || loadingMore.current) return;
-    loadingMore.current = true;
+    const { cursor, query: pageQuery } = pager;
+    if (!cursor || loadingMore) return;
     const id = requestId.current;
-    setLoading(true);
+    setLoadingMore(true);
     try {
-      const page = await listAssets({ q: query, cursor: nextCursor, limit: pageSize });
+      const page = await listAssets({ q: pageQuery, cursor, limit: pageSize });
       // A new search started meanwhile; its first page replaces the list.
       if (id !== requestId.current) return;
       setAssets((list) => [...list, ...page.assets]);
-      setNextCursor(page.nextCursor);
+      setPager({ cursor: page.nextCursor, query: pageQuery });
     } catch (e) {
       handleError(e);
     } finally {
-      loadingMore.current = false;
-      if (id === requestId.current) setLoading(false);
+      setLoadingMore(false);
     }
-  }, [nextCursor, query, handleError]);
+  }, [pager, loadingMore, handleError]);
 
-  // Loads the next page when the end of the list comes near the bottom of the screen.
+  // Loads the next page when the end of the list comes near the bottom of the screen. The observer
+  // is set up again after each load, and reports at once if the end is still in view.
   useEffect(() => {
     const target = sentinel.current;
-    if (!target || !nextCursor) return;
+    if (!target || !pager.cursor || loadingMore) return;
     const observer = new IntersectionObserver((entries) => entries[0]?.isIntersecting && loadMore(), {
       rootMargin: "600px 0px",
     });
     observer.observe(target);
     return () => observer.disconnect();
-  }, [nextCursor, loadMore]);
+  }, [pager.cursor, loadingMore, loadMore]);
 
   const upload = useCallback(
     (files: File[]) => {
@@ -360,9 +362,9 @@ export function App() {
             ))}
           </div>
         )}
-        {nextCursor && assets.length > 0 && (
+        {pager.cursor && assets.length > 0 && (
           <div className="more" ref={sentinel} aria-live="polite">
-            {loading ? "Loading…" : ""}
+            {loadingMore ? "Loading…" : ""}
           </div>
         )}
       </div>
