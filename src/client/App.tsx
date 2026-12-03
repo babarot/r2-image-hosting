@@ -179,6 +179,9 @@ export function App() {
       upload([...(e.dataTransfer?.files ?? [])]);
     };
     const paste = (e: ClipboardEvent) => {
+      // Pasting into the search or rename field is typing, not an upload.
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("input, textarea, [contenteditable]")) return;
       const files = [...(e.clipboardData?.files ?? [])];
       if (files.length > 0) {
         e.preventDefault();
@@ -230,7 +233,11 @@ export function App() {
     reload();
   };
 
-  const clearUploads = () => setUploads((list) => list.filter((u) => u.state === "uploading"));
+  const clearUploads = () =>
+    setUploads((list) => {
+      for (const u of list) if (u.state !== "uploading") URL.revokeObjectURL(u.preview);
+      return list.filter((u) => u.state === "uploading");
+    });
 
   return (
     <>

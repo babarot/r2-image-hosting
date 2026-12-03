@@ -94,7 +94,19 @@ export function uploadAsset(
       else if (xhr.status >= 400) reject(new ApiError(xhr.status, body.error ?? `upload failed with ${xhr.status}`));
       else resolve({ status: xhr.status, body });
     };
-    xhr.onerror = () => reject(new ApiError(0, "the upload could not reach the server"));
+    // An expired session redirects the upload to the Access sign-in page on another origin, which
+    // fails like a network error; ask the API whether the session is still there.
+    xhr.onerror = () => {
+      fetch("/api/health", { redirect: "manual", credentials: "same-origin" })
+        .then((res) =>
+          reject(
+            res.type === "opaqueredirect" || res.status === 401
+              ? new SessionExpiredError()
+              : new ApiError(0, "the upload could not reach the server"),
+          ),
+        )
+        .catch(() => reject(new ApiError(0, "the upload could not reach the server")));
+    };
     const form = new FormData();
     form.append("file", file);
     xhr.send(form);

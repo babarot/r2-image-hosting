@@ -15,6 +15,8 @@ export function AssetCard({ asset, format, onCopied, onRename, onDelete }: Props
   const [renaming, setRenaming] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLSpanElement>(null);
+  // Set when Escape cancels a rename, so the blur that follows does not save the draft.
+  const cancelled = useRef(false);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -31,6 +33,11 @@ export function AssetCard({ asset, format, onCopied, onRename, onDelete }: Props
   }, [menuOpen]);
 
   const finishRename = async (value: string | null) => {
+    if (cancelled.current) {
+      cancelled.current = false;
+      setRenaming(false);
+      return;
+    }
     setRenaming(false);
     const name = value?.trim();
     if (name && name !== asset.filename) await onRename(asset, name);
@@ -50,7 +57,10 @@ export function AssetCard({ asset, format, onCopied, onRename, onDelete }: Props
             onBlur={(e) => finishRename(e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") e.currentTarget.blur();
-              if (e.key === "Escape") finishRename(null);
+              if (e.key === "Escape") {
+                cancelled.current = true;
+                setRenaming(false);
+              }
             }}
           />
         ) : (
