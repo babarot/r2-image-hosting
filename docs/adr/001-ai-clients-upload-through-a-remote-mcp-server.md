@@ -48,7 +48,7 @@ The forces at the time:
 - A client that cannot use CIMD cannot connect. A client whose metadata document's host is down cannot sign in or refresh until it is back, since no copy is kept.
 - Removing someone from the Access policy stops new sign-ins but not tokens already issued; their refresh tokens keep working until they expire, so revoking access needs its own documented step.
 - The upload endpoint has no authentication other than the upload URL itself. Issued URLs must stay single-use and short-lived, and the size must be checked before the body is read.
-- claude.ai can sign in and call tools, but it has no local files, so uploading from it needs another tool (for example one that fetches a public URL).
+- A client uploads only from where it can run an HTTP request: Claude Code and Codex from the user's machine, claude.ai from its code execution environment, where attached files are available. A client that can call tools but cannot run commands cannot upload.
 
 ## Not decided here
 
