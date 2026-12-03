@@ -236,22 +236,30 @@ function scanWebp(r: Reader): MetadataScan {
   return result;
 }
 
+// The first index at or after from where seq starts, or -1. It jumps between occurrences of the
+// first byte with indexOf instead of comparing at every position, which matters for a GIF of
+// several megabytes.
+function find(bytes: Uint8Array, seq: Uint8Array, from: number): number {
+  for (let o = bytes.indexOf(seq[0], from); o >= 0 && o + seq.length <= bytes.length; o = bytes.indexOf(seq[0], o + 1)) {
+    let k = 1;
+    while (k < seq.length && bytes[o + k] === seq[k]) k++;
+    if (k === seq.length) return o;
+  }
+  return -1;
+}
+
+const gifXmpMarker = new Uint8Array([0x21, 0xff, 0x0b, ...new TextEncoder().encode("XMP DataXMP")]);
+const gifXmpTrailer = new Uint8Array([0x01, 0xff, 0xfe, 0xfd, 0xfc]);
+
 function scanGif(r: Reader): MetadataScan {
   const result: MetadataScan = { blocks: [], unreadable: [] };
   // XMP lives in an application extension. Its text is written as is, not in sub-blocks, and is
   // followed by a 258-byte "magic trailer" (0x01, 0xFF down to 0x00, then 0x00) that lets GIF
   // readers skip it. The text is everything up to the trailer.
-  const marker = [0x21, 0xff, 0x0b, ...new TextEncoder().encode("XMP DataXMP")];
-  const trailer = [0x01, 0xff, 0xfe, 0xfd, 0xfc];
-  const at = (o: number, seq: number[]) => seq.every((b, k) => r.bytes[o + k] === b);
-  for (let o = 0; o + marker.length <= r.bytes.length; o++) {
-    if (!at(o, marker)) continue;
-    const start = o + marker.length;
-    let end = start;
-    while (end + trailer.length <= r.bytes.length && !at(end, trailer)) end++;
-    if (end + trailer.length > r.bytes.length) {
-      throw new UnreadableMetadataError("GIF XMP without its trailer");
-    }
+  for (let o = find(r.bytes, gifXmpMarker, 0); o >= 0; o = find(r.bytes, gifXmpMarker, o)) {
+    const start = o + gifXmpMarker.length;
+    const end = find(r.bytes, gifXmpTrailer, start);
+    if (end < 0) throw new UnreadableMetadataError("GIF XMP without its trailer");
     result.blocks.push({ kind: "xmp", offset: start, length: end - start });
     o = end;
   }
