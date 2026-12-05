@@ -32,7 +32,14 @@ You need a Cloudflare account with two domains on it, or two hosts on one: a pub
 
 3. In Cloudflare Zero Trust, add a self-hosted Access application for the admin host, with a policy that allows you, and note its AUD tag. To call the API with curl, also allow a service token in its policy.
 
-4. Fork this repository (or use it as a template), create a `production` environment in it, and set the values below: the identifying ones as environment secrets, the rest as environment variables. Add `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` as secrets too; the token has to deploy Workers, apply D1 migrations and attach custom domains on the admin host's zone (and the MCP host's, if you use it).
+4. Fork this repository (or use it as a template), create a `production` environment in it, and set the values below: the identifying ones as environment secrets, the rest as environment variables. Add `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` as secrets too. The token needs only these permissions, on your account:
+
+   | Scope | Permission | Used for |
+   |---|---|---|
+   | Account | Workers Scripts: Edit | uploading the Worker with its bindings and attaching its custom domains (no zone permission is needed for that) |
+   | Account | D1: Edit | applying the migrations |
+
+   Creating the bucket, the database, the KV namespace and the Access applications is done once by you, not by CI, so the token needs no permission for R2, KV or Access.
 
 5. Push to `main`. CI tests, renders the config, applies the migrations and deploys. The Worker takes the admin host as its custom domain.
 
@@ -49,7 +56,7 @@ You need a Cloudflare account with two domains on it, or two hosts on one: a pub
 | `ACCESS_TEAM_DOMAIN` / `ACCESS_AUD` | your team domain and the Access application's AUD tag |
 | `PUBLIC_ZONE_ID` | optional: the zone id of the public domain |
 
-Deleting an image purges it from Cloudflare's cache, which needs `PUBLIC_ZONE_ID` and a Worker secret `CACHE_PURGE_TOKEN` (an API token allowed to purge that zone's cache, set with `wrangler secret put`). Images are cached for a year, so without them a deleted image can still be served from the edge: deleting then removes the object but keeps the asset as `deleting` (listed with `GET /api/assets?status=deleting`) and answers 202, and deleting it again after the purge is set up finishes the job. Until it finishes, uploading the same image again is refused with 409.
+Deleting an image purges it from Cloudflare's cache, which needs `PUBLIC_ZONE_ID` and a Worker secret `CACHE_PURGE_TOKEN` (an API token with the Zone permission Cache Purge: Purge on the public domain's zone only, set with `wrangler secret put`). Images are cached for a year, so without them a deleted image can still be served from the edge: deleting then removes the object but keeps the asset as `deleting` (listed with `GET /api/assets?status=deleting`) and answers 202, and deleting it again after the purge is set up finishes the job. Until it finishes, uploading the same image again is refused with 409.
 
 The CI workflow deploys from `main` in the `production` environment. `ADMIN_HOST`, `D1_DATABASE_ID`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` are secrets of it, so the logs mask them, together with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; the other values are variables.
 
