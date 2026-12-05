@@ -4,8 +4,6 @@ Host images for READMEs, blog posts and technical articles on your own Cloudflar
 
 Images are served straight from an R2 bucket on a custom domain, so serving them does not depend on the Worker, D1 or the admin UI. Uploading and managing them goes through a small admin UI and an HTTP API on another host, protected by Cloudflare Access.
 
-This is in early development.
-
 ## Development
 
 ```console
@@ -17,6 +15,26 @@ $ npm test
 `wrangler.jsonc` holds the values of your deployment (bucket, database id, hosts) and is not committed. Edit it after the first run.
 
 ## Deploying
+
+You need a Cloudflare account with two domains on it, or two hosts on one: a public domain the images are served from, and a host for the admin UI.
+
+1. Create the R2 bucket and connect the public domain to it as a custom domain (R2 > the bucket > Settings > Custom Domains):
+
+   ```console
+   $ npx wrangler r2 bucket create my-images
+   ```
+
+2. Create the D1 database. The deploy applies its migrations.
+
+   ```console
+   $ npx wrangler d1 create my-images-db
+   ```
+
+3. In Cloudflare Zero Trust, add a self-hosted Access application for the admin host, with a policy that allows you, and note its AUD tag. To call the API with curl, also allow a service token in its policy.
+
+4. Fork this repository (or use it as a template), create a `production` environment in it, and set the values below: the identifying ones as environment secrets, the rest as environment variables. Add `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` as secrets too; the token has to deploy Workers, apply D1 migrations and attach custom domains on the admin host's zone (and the MCP host's, if you use it).
+
+5. Push to `main`. CI tests, renders the config, applies the migrations and deploys. The Worker takes the admin host as its custom domain.
 
 `wrangler.jsonc` is made from `wrangler.example.jsonc` by `npm run config:render`, which reads these environment variables. It refuses to write the config while a value is missing, `PUBLIC_BASE_URL` is a placeholder, or `ADMIN_HOST` is the public domain or inside it:
 
@@ -34,6 +52,8 @@ $ npm test
 Deleting an image purges it from Cloudflare's cache, which needs `PUBLIC_ZONE_ID` and a Worker secret `CACHE_PURGE_TOKEN` (an API token allowed to purge that zone's cache, set with `wrangler secret put`). Images are cached for a year, so without them a deleted image can still be served from the edge: deleting then removes the object but keeps the asset as `deleting` (listed with `GET /api/assets?status=deleting`) and answers 202, and deleting it again after the purge is set up finishes the job. Until it finishes, uploading the same image again is refused with 409.
 
 The CI workflow deploys from `main` in the `production` environment. `ADMIN_HOST`, `D1_DATABASE_ID`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` are secrets of it, so the logs mask them, together with `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; the other values are variables.
+
+To deploy from your own machine instead, export the same values and run `npm run config:render`, `npx wrangler d1 migrations apply <D1_DATABASE_NAME> --remote` and `npm run build && npx wrangler deploy`.
 
 ## Uploading from AI clients (MCP)
 
@@ -83,3 +103,7 @@ $ { npx wrangler kv key list --namespace-id <OAUTH_KV_ID> --remote --prefix "gra
   | jq -s 'add | map(.name)' > keys.json
 $ npx wrangler kv bulk delete --namespace-id <OAUTH_KV_ID> --remote keys.json
 ```
+
+## License
+
+[MIT](LICENSE)
