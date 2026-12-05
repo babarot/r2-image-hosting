@@ -5,8 +5,9 @@ import { handleAuthorize, type McpProps, mcpScope } from "./authorize";
 import { handleMcp, type McpAuth } from "./server";
 import { handleUpload } from "./upload";
 
-// Access tokens are short so that removing someone from the Access policy takes effect soon for
-// new requests; refresh tokens keep a connection working without signing in every hour.
+// Access tokens are short, so a deleted grant stops working within the hour; refresh tokens keep a
+// connection working without signing in every hour. Removing someone from the Access policy stops
+// only new sign-ins: their refresh tokens keep working until their grants are deleted (README).
 const accessTokenTtl = 60 * 60;
 const refreshTokenTtl = 30 * 24 * 60 * 60;
 
